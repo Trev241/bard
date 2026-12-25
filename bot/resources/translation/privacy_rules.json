@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "url",
+      "category": "url",
+      "pattern": "https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+",
+      "flags": "IGNORECASE"
+    },
+    {
+      "name": "email",
+      "category": "email",
+      "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b",
+      "flags": ""
+    },
+    {
+      "name": "discord_mention",
+      "category": "mention",
+      "pattern": "<@!?\\d+>|<@&\\d+>|<#\\d+>",
+      "flags": ""
+    },
+    {
+      "name": "ip_address",
+      "category": "ip_address",
+      "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b|\\b(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{1,4}\\b",
+      "flags": ""
+    },
+    {
+      "name": "discord_id",
+      "category": "discord_id",
+      "pattern": "\\b\\d{17,20}\\b",
+      "flags": ""
+    },
+    {
+      "name": "street_address",
+      "category": "address",
+      "pattern": "\\b\\d{1,5}\\s+(?:[A-ZÀ-ÖØ-Þ][\\w'’-]*\\s+){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Rue|Chemin|Place)\\b\\.?",
+      "flags": "IGNORECASE"
+    },
+    {
+      "name": "payment_card",
+      "category": "payment_card",
+      "pattern": "\\b(?:\\d[ -]*?){13,19}\\b",
+      "flags": ""
+    },
+    {
+      "name": "phone_number",
+      "category": "phone",
+      "pattern": "(?<![\\w])(?:\\+?\\d[\\d .()\\-]{7,}\\d)(?![\\w])",
+      "flags": ""
+    },
+    {
+      "name": "social_handle",
+      "category": "handle",
+      "pattern": "(?<![\\w@])@[A-Za-z0-9_.]{2,32}\\b",
+      "flags": ""
+    }
+  ],
+  "terms": [],
+  "name_allowlist": [
+    "hello", "hi", "hey", "bonjour", "salut", "coucou", "bonsoir", "merci",
+    "thanks", "thank", "please", "yes", "no", "okay", "ok", "today",
+    "tomorrow", "yesterday", "morning", "evening", "night", "when", "what",
+    "where", "why", "how", "who", "which", "this", "that", "these", "those",
+    "there", "here", "the", "a", "an", "and", "but", "or", "if", "so",
+    "because", "i", "we", "you", "he", "she", "they", "it", "my", "our",
+    "your", "his", "her", "their", "this", "monday", "tuesday", "wednesday",
+    "thursday", "friday", "saturday", "sunday", "january", "february",
+    "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december", "english", "french", "spanish",
+    "german", "discord", "youtube", "google", "spotify", "python",
+    "javascript", "linux", "windows", "android", "iphone", "music", "game",
+    "pizza", "coffee", "love", "sorry", "pardon", "désolé", "désolée",
+    "oui", "non", "aujourd", "hui", "unfortunately", "however",
+    "actually", "maybe", "probably", "also", "still", "well", "just",
+    "only", "even", "after", "before", "because", "since", "while",
+    "although", "though", "really", "finally", "first", "second", "next",
+    "then", "later", "sometimes", "usually", "often", "never", "always",
+    "everyone", "someone", "anything", "something", "nothing", "everything",
+    "people", "some", "many", "most", "all", "one", "two", "three",
+    "four", "five", "let", "lets", "can", "could", "would", "should",
+    "will", "did", "does", "do", "have", "has", "had", "was", "were",
+    "are", "is", "am", "be", "been", "being", "went", "going", "got",
+    "get", "make", "made", "see", "saw", "think", "know", "want",
+    "need", "like", "feel", "felt", "look", "looks", "sounds", "seems",
+    "mean", "means", "oh", "ah", "wow", "lol", "haha", "bonne",
+    "bien", "quoi", "comment", "pourquoi", "quand", "où", "qui", "que",
+    "don", "doesn", "didn", "won", "wouldn", "couldn", "shouldn", "isn",
+    "aren", "wasn", "weren", "hasn", "haven", "hadn", "mustn", "needn"
+  ]
+}

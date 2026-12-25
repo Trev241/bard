@@ -154,6 +154,25 @@ Sensitive utilities must be limited to trusted users or admins.
 
 Issue reporting may be available to normal users, but it must not expose secrets. It should include Discord context and user-provided reproduction details.
 
+### Translation Mirrors And Analysis
+
+Bard may mirror messages between paired channels in different languages.
+Translation should default to DeepSeek V4.1 Flash through OpenCode Go using the
+configured `OPENCODE_KEY`, while retaining pluggable OpenAI-compatible provider
+configuration.
+
+All translation text submitted to external APIs must be anonymized locally with
+a deterministic rule system before submission. The redaction system must not
+depend on an LLM, must redact names and personal information, and must restore
+placeholders in the returned translation.
+
+The translation analysis engine should collect and persist useful flow and cost
+metrics, including translated message counts, word frequency, detected topics,
+emoji usage, redaction counts, cache hits, API calls, token usage, actual/list
+costs, latency, language directions, and providers. Persisted metrics must
+survive restarts and be viewable with charts and tables from the dashboard at
+`/dashboard/analysis`.
+
 ### Logging And Debugging
 
 Bard must write runtime logs to a bounded rotating log file.

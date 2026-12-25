@@ -1,0 +1,721 @@
+{% extends "base.html" %}
+{% block title %}Translation Analysis{% endblock %}
+{% block content %}
+<style>
+  .journal-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.85rem;
+  }
+
+  .note-card {
+    padding: 1.05rem 1.1rem 1.15rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: linear-gradient(180deg, rgba(38, 28, 22, 0.96) 0%, rgba(26, 19, 15, 0.97) 100%);
+    box-shadow: var(--shadow);
+    transition: border-color 0.18s ease, transform 0.18s ease;
+  }
+
+  .note-card:hover {
+    border-color: rgba(240, 160, 116, 0.26);
+    transform: translateY(-2px);
+  }
+
+  .note-label {
+    color: var(--faint);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .note-value {
+    margin-top: 0.45rem;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 1.88rem;
+    line-height: 1.05;
+  }
+
+  .note-sub {
+    margin-top: 0.45rem;
+    color: var(--muted);
+    font-size: 0.72rem;
+    line-height: 1.5;
+  }
+
+  .chart-box {
+    position: relative;
+    width: 100%;
+    height: 260px;
+  }
+
+  .chart-box.short {
+    height: 220px;
+  }
+
+  .chart-box canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .legend-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    margin-top: 0.7rem;
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .legend-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.35rem;
+    border-radius: 999px;
+  }
+
+  .scope-panel {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .mini-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-top: 0.9rem;
+  }
+
+  .mini-metric {
+    padding: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-soft);
+  }
+
+  .mini-metric p:first-child {
+    color: var(--faint);
+    font-size: 0.63rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .mini-metric p:last-child {
+    margin-top: 0.3rem;
+    color: var(--text);
+    font-size: 0.92rem;
+    font-weight: 700;
+  }
+
+  .emoji-cloud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+  }
+
+  .emoji-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.32rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-soft);
+    font-size: 0.92rem;
+  }
+
+  .emoji-chip span:last-child {
+    color: var(--faint);
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+
+  @media (max-width: 1024px) {
+    .journal-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 620px) {
+    .journal-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<main class="page-shell">
+  <div class="page-head">
+    <div>
+      <p class="page-kicker">Translation journal</p>
+      <h1 class="page-title">A quiet look under the hood</h1>
+      <p class="page-subtitle">
+        Saved notes on what has been translated, what stayed private, and how much API room it used.
+      </p>
+    </div>
+
+    <form method="get" class="scope-panel">
+      <span class="note-label">Scope</span>
+      <select name="guild_id" onchange="this.form.submit()" class="translation-select" style="min-width:11rem;">
+        <option value="" {% if selected_guild_id is none %}selected{% endif %}>All guilds</option>
+        {% for guild in guilds %}
+        <option value="{{ guild.id }}" {% if selected_guild_id == guild.id %}selected{% endif %}>{{ guild.name }}</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+
+  {% if not analytics_enabled %}
+  <div style="margin-bottom:1.25rem;padding:0.75rem 1rem;border:1px solid var(--line);border-left:3px solid var(--honey);border-radius:0.2rem;background:var(--surface);color:#ecd3a4;font-size:0.82rem;">
+    Analytics collection is paused with <code>TRANSLATION_ANALYTICS_ENABLED=false</code>. Old notes are still here.
+  </div>
+  {% endif %}
+
+  <div class="journal-grid">
+    <article class="note-card">
+      <p class="note-label">Messages translated</p>
+      <p class="note-value">{{ "{:,}".format(summary.messages_translated) }}</p>
+      <p class="note-sub">{{ "{:,}".format(summary.total_messages) }} mirrored total · {{ "{:,}".format(summary.messages_passthrough) }} passed through</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">API calls</p>
+      <p class="note-value">{{ "{:,.2f}".format(summary.api_calls) }}</p>
+      <p class="note-sub">{{ "{:,}".format(summary.api_messages) }} API messages · avg batch {{ "%.2f"|format(summary.average_batch_size) }}</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Estimated cost</p>
+      <p class="note-value">${{ "%.6f"|format(summary.effective_cost) }}</p>
+      <p class="note-sub">Billed ${{ "%.6f"|format(summary.cost) }} · list ${{ "%.6f"|format(summary.list_cost) }} · allowance ${{ "%.6f"|format(summary.allowance) }}{% if summary.cost_source == 'list' %} (using list price){% endif %}</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Cost / 1K words</p>
+      <p class="note-value">${{ "%.6f"|format(summary.cost_per_1k_words) }}</p>
+      <p class="note-sub">${{ "%.7f"|format(summary.average_cost_per_message) }} average per translated message</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Tokens processed</p>
+      <p class="note-value">{{ "{:,.0f}".format(summary.total_tokens) }}</p>
+      <p class="note-sub">In {{ "{:,.0f}".format(summary.input_tokens) }} · out {{ "{:,.0f}".format(summary.output_tokens) }} · reasoning {{ "{:,.0f}".format(summary.reasoning_tokens) }} · cached {{ "{:,.0f}".format(summary.cached_tokens) }}</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Average API pause</p>
+      <p class="note-value">{{ "{:,.0f}".format(summary.average_latency_ms) }} ms</p>
+      <p class="note-sub">${{ "%.7f"|format(summary.average_cost_per_api_call) }} average per API call</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Cache comfort</p>
+      <p class="note-value">{{ "%.1f"|format(summary.cache_hit_rate * 100) }}%</p>
+      <p class="note-sub">{{ "{:,}".format(summary.cache_hits) }} cache hits · about ${{ "%.6f"|format(summary.estimated_cache_savings) }} saved</p>
+    </article>
+    <article class="note-card">
+      <p class="note-label">Private bits hidden</p>
+      <p class="note-value">{{ "{:,}".format(summary.total_redactions) }}</p>
+      <p class="note-sub">{{ summary.redaction_categories|length }} kinds of personal details kept out of API requests</p>
+    </article>
+  </div>
+
+  {% if summary.total_messages == 0 %}
+  <div class="panel section-gap">
+    <div class="empty-state">
+      No translation notes yet. Once messages start mirroring, the charts and ledgers will fill in here.
+    </div>
+  </div>
+  {% else %}
+  <div class="grid-2 section-gap">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Daily cost trail</h2>
+          <p class="panel-note">Actual and list cost per day (USD)</p>
+        </div>
+        <span class="badge">{{ summary.daily|length }} day(s)</span>
+      </div>
+      <div class="chart-box">
+        <canvas id="costChart"></canvas>
+      </div>
+      <div class="legend-row">
+        <span><i class="legend-dot" style="background:#e2ba72"></i>List cost</span>
+        <span><i class="legend-dot" style="background:#e89a72"></i>Billed cost (0 on Go plans)</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Daily activity</h2>
+          <p class="panel-note">Messages, API calls, and cache hits</p>
+        </div>
+        <span class="badge">Volume</span>
+      </div>
+      <div class="chart-box">
+        <canvas id="trafficChart"></canvas>
+      </div>
+      <div class="legend-row">
+        <span><i class="legend-dot" style="background:#e89a72"></i>Messages</span>
+        <span><i class="legend-dot" style="background:#a5b892"></i>API calls</span>
+        <span><i class="legend-dot" style="background:#97adba"></i>Cache hits</span>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid-2 section-gap">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Where the tokens went</h2>
+          <p class="panel-note">A quick mix of token usage</p>
+        </div>
+        <span class="badge">{{ "{:,.0f}".format(summary.total_tokens) }} tokens</span>
+      </div>
+      <div class="chart-box short">
+        <canvas id="tokenChart"></canvas>
+      </div>
+      <div class="mini-metrics">
+        <div class="mini-metric">
+          <p>Translated words</p>
+          <p>{{ "{:,}".format(summary.translated_words) }}</p>
+        </div>
+        <div class="mini-metric">
+          <p>Average per message</p>
+          <p>${{ "%.7f"|format(summary.average_cost_per_message) }}</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Privacy redactions</h2>
+          <p class="panel-note">Things hidden locally before any API request leaves the house</p>
+        </div>
+        <span class="badge badge-sage">{{ "{:,}".format(summary.total_redactions) }} total</span>
+      </div>
+      {% if summary.redaction_categories %}
+      {% for item in summary.redaction_categories %}
+      <div class="bar-row">
+        <div class="bar-meta">
+          <span style="text-transform:capitalize;">{{ item.category.replace('_', ' ') }}</span>
+          <span class="faint">{{ "{:,}".format(item.count) }}</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill honey" style="width: {{ ((item.count / summary.max_redaction_count) * 100) | round(1) }}%"></div>
+        </div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="empty-state">Nothing personal has needed hiding yet.</div>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="grid-2 section-gap">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Cost by model</h2>
+          <p class="panel-note">Token use, latency, and spend by model</p>
+        </div>
+      </div>
+      {% if summary.cost_by_model %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Msgs</th>
+              <th>Calls</th>
+              <th>In</th>
+              <th>Out</th>
+              <th>Reason</th>
+              <th>Cached</th>
+              <th>Latency</th>
+              <th>Est. cost</th>
+              <th>List cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in summary.cost_by_model %}
+            <tr>
+              <td style="font-weight:600;">{{ item.model }}</td>
+              <td>{{ "{:,}".format(item.messages) }}</td>
+              <td>{{ "{:,.2f}".format(item.api_calls) }}</td>
+              <td>{{ "{:,.0f}".format(item.input_tokens) }}</td>
+              <td>{{ "{:,.0f}".format(item.output_tokens) }}</td>
+              <td>{{ "{:,.0f}".format(item.reasoning_tokens) }}</td>
+              <td>{{ "{:,.0f}".format(item.cached_tokens) }}</td>
+              <td>{{ "{:,.0f}".format(item.latency_ms) }} ms</td>
+              <td>${{ "%.6f"|format(item.effective_cost) }}</td>
+              <td>${{ "%.6f"|format(item.list_cost) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state">No API model use noted yet.</div>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Translation routes</h2>
+          <p class="panel-note">Use and cost by language direction</p>
+        </div>
+      </div>
+      {% if summary.directions %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Direction</th>
+              <th>Msgs</th>
+              <th>Calls</th>
+              <th>Tokens</th>
+              <th>Cost</th>
+              <th>List</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in summary.directions %}
+            <tr>
+              <td style="font-weight:600;">{{ item.direction }}</td>
+              <td>{{ "{:,}".format(item.count) }}</td>
+              <td>{{ "{:,.2f}".format(item.api_calls) }}</td>
+              <td>{{ "{:,.0f}".format(item.total_tokens) }}</td>
+              <td>${{ "%.6f"|format(item.cost) }}</td>
+              <td>${{ "%.6f"|format(item.list_cost) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state">No translated routes recorded yet.</div>
+      {% endif %}
+
+      {% if summary.providers %}
+      <div style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-top:1rem;">
+        {% for item in summary.providers %}
+        <span class="badge">{{ item.provider }} · {{ "{:,}".format(item.count) }} msgs · ${{ "%.6f"|format(item.list_cost) }}</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="grid-2 section-gap">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Words in the room</h2>
+          <p class="panel-note">Top meaningful terms from redacted source messages</p>
+        </div>
+        <span class="badge">{{ summary.top_words|length }} shown</span>
+      </div>
+      {% if summary.top_words %}
+      {% for item in summary.top_words %}
+      <div class="bar-row">
+        <div class="bar-meta">
+          <span>{{ item.word }}</span>
+          <span class="faint">{{ "{:,}".format(item.count) }}</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: {{ ((item.count / summary.max_word_count) * 100) | round(1) }}%"></div>
+        </div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="empty-state">No meaningful words noted yet.</div>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Topics floating around</h2>
+          <p class="panel-note">Simple keyword themes found by local rules</p>
+        </div>
+        <span class="badge">Themes</span>
+      </div>
+      {% if summary.topics %}
+      {% for item in summary.topics %}
+      <div class="bar-row">
+        <div class="bar-meta">
+          <span style="text-transform:capitalize;">{{ item.topic.replace('_', ' ') }}</span>
+          <span class="faint">{{ "{:,}".format(item.count) }}</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill sage" style="width: {{ ((item.count / summary.max_topic_count) * 100) | round(1) }}%"></div>
+        </div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="empty-state">No topics found yet.</div>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="panel section-gap">
+    <div class="panel-header">
+      <div>
+        <h2 class="panel-title">Little emoji shelf</h2>
+        <p class="panel-note">Unicode and custom emoji spotted in mirrored messages</p>
+      </div>
+      <span class="badge">{{ summary.emojis|length }} unique</span>
+    </div>
+    {% if summary.emojis %}
+    <div class="emoji-cloud">
+      {% for item in summary.emojis %}
+      <span class="emoji-chip">
+        <span>{{ item.emoji }}</span>
+        <span>{{ item.count }}</span>
+      </span>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state">No emojis on the shelf yet.</div>
+    {% endif %}
+  </section>
+  {% endif %}
+</main>
+
+<script id="analysis-data" type="application/json">{{ summary | tojson }}</script>
+<script>
+(function () {
+  const dataElement = document.getElementById("analysis-data");
+  if (!dataElement) return;
+  const summary = JSON.parse(dataElement.textContent || "{}");
+  const daily = Array.isArray(summary.daily) ? summary.daily : [];
+
+  function setupCanvas(id) {
+    const canvas = document.getElementById(id);
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(260, rect.width || canvas.parentElement.clientWidth || 560);
+    const height = Math.max(170, rect.height || canvas.parentElement.clientHeight || 250);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { canvas, ctx, width, height };
+  }
+
+  function niceMax(value) {
+    if (!Number.isFinite(value) || value <= 0) return 1;
+    const exponent = Math.floor(Math.log10(value));
+    const fraction = value / Math.pow(10, exponent);
+    const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+    return niceFraction * Math.pow(10, exponent);
+  }
+
+  function drawAxes(ctx, width, height, labels, maxValue, formatter) {
+    const pad = { left: 52, right: 14, top: 18, bottom: 32 };
+    const chartW = width - pad.left - pad.right;
+    const chartH = height - pad.top - pad.bottom;
+    ctx.clearRect(0, 0, width, height);
+    ctx.font = "11px manrope, sans-serif";
+    ctx.fillStyle = "#9f8b79";
+    ctx.strokeStyle = "rgba(238, 211, 184, 0.10)";
+    ctx.lineWidth = 1;
+
+    const steps = 4;
+    for (let i = 0; i <= steps; i += 1) {
+      const ratio = i / steps;
+      const y = pad.top + chartH - chartH * ratio;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(width - pad.right, y);
+      ctx.stroke();
+      const value = maxValue * ratio;
+      const label = formatter ? formatter(value) : String(Math.round(value));
+      ctx.fillText(label, 5, y + 4);
+    }
+
+    const maxLabels = 6;
+    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
+    labels.forEach((label, index) => {
+      if (index % labelStep !== 0 && index !== labels.length - 1) return;
+      const x = labels.length <= 1
+        ? pad.left + chartW / 2
+        : pad.left + (chartW * index) / (labels.length - 1);
+      ctx.fillText(label, x - 15, height - 9);
+    });
+
+    return { pad, chartW, chartH };
+  }
+
+  function drawLineChart(id, days, series, formatter) {
+    const surface = setupCanvas(id);
+    if (!surface) return;
+    const { ctx, width, height } = surface;
+    const labels = days.map((item) => (item.day || "").slice(5));
+    const maxValue = niceMax(
+      Math.max(1, ...series.flatMap((entry) => days.map((day) => Number(entry.getter(day) || 0))))
+    );
+    const { pad, chartW, chartH } = drawAxes(ctx, width, height, labels, maxValue, formatter);
+
+    series.forEach((entry) => {
+      ctx.beginPath();
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = entry.color;
+      days.forEach((day, index) => {
+        const x = days.length <= 1
+          ? pad.left + chartW / 2
+          : pad.left + (chartW * index) / (days.length - 1);
+        const value = Number(entry.getter(day) || 0);
+        const y = pad.top + chartH - (chartH * value) / maxValue;
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      days.forEach((day, index) => {
+        const x = days.length <= 1
+          ? pad.left + chartW / 2
+          : pad.left + (chartW * index) / (days.length - 1);
+        const value = Number(entry.getter(day) || 0);
+        const y = pad.top + chartH - (chartH * value) / maxValue;
+        ctx.beginPath();
+        ctx.fillStyle = entry.color;
+        ctx.arc(x, y, days.length > 35 ? 1.8 : 3, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+  }
+
+  function drawBarChart(id, days, series, formatter) {
+    const surface = setupCanvas(id);
+    if (!surface) return;
+    const { ctx, width, height } = surface;
+    const labels = days.map((item) => (item.day || "").slice(5));
+    const maxValue = niceMax(
+      Math.max(1, ...series.flatMap((entry) => days.map((day) => Number(entry.getter(day) || 0))))
+    );
+    const { pad, chartW, chartH } = drawAxes(ctx, width, height, labels, maxValue, formatter);
+    const groupWidth = chartW / Math.max(1, days.length);
+    const barWidth = Math.max(2, (groupWidth * 0.7) / Math.max(1, series.length));
+
+    days.forEach((day, dayIndex) => {
+      const groupStart = pad.left + dayIndex * groupWidth + groupWidth * 0.15;
+      series.forEach((entry, seriesIndex) => {
+        const value = Number(entry.getter(day) || 0);
+        const barHeight = (chartH * value) / maxValue;
+        const x = groupStart + seriesIndex * barWidth;
+        const y = pad.top + chartH - barHeight;
+        ctx.fillStyle = entry.color;
+        ctx.beginPath();
+        const radius = Math.min(3, barWidth / 2);
+        if (ctx.roundRect) {
+          ctx.roundRect(x, y, Math.max(1, barWidth - 1), barHeight, [radius, radius, 0, 0]);
+        } else {
+          ctx.rect(x, y, Math.max(1, barWidth - 1), barHeight);
+        }
+        ctx.fill();
+      });
+    });
+  }
+
+  function drawDonutChart(id, parts) {
+    const surface = setupCanvas(id);
+    if (!surface) return;
+    const { ctx, width, height } = surface;
+    ctx.clearRect(0, 0, width, height);
+    const total = parts.reduce((sum, part) => sum + Math.max(0, Number(part.value) || 0), 0);
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const radius = Math.min(width, height) * 0.33;
+    const lineWidth = Math.max(18, radius * 0.34);
+
+    if (total <= 0) {
+      ctx.beginPath();
+      ctx.strokeStyle = "rgba(238, 211, 184, 0.14)";
+      ctx.lineWidth = lineWidth;
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      let start = -Math.PI / 2;
+      parts.forEach((part) => {
+        const value = Math.max(0, Number(part.value) || 0);
+        const angle = (value / total) * Math.PI * 2;
+        if (angle <= 0) return;
+        ctx.beginPath();
+        ctx.strokeStyle = part.color;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = "butt";
+        ctx.arc(cx, cy, radius, start, start + angle);
+        ctx.stroke();
+        start += angle;
+      });
+    }
+
+    ctx.fillStyle = "#f4e8db";
+    ctx.textAlign = "center";
+    ctx.font = "700 20px manrope, sans-serif";
+    const compact = total >= 1000000
+      ? (total / 1000000).toFixed(1) + "M"
+      : total >= 1000
+        ? (total / 1000).toFixed(1) + "K"
+        : Math.round(total).toString();
+    ctx.fillText(compact, cx, cy + 4);
+    ctx.fillStyle = "#9f8b79";
+    ctx.font = "11px manrope, sans-serif";
+    ctx.fillText("tokens", cx, cy + 21);
+  }
+
+  function renderCharts() {
+    if (!daily.length) return;
+    drawLineChart(
+      "costChart",
+      daily,
+      [
+        { color: "#e2ba72", getter: (day) => day.list_cost },
+        { color: "#e89a72", getter: (day) => day.cost },
+      ],
+      (value) => "$" + (value < 0.01 ? value.toFixed(4) : value.toFixed(3))
+    );
+    drawBarChart(
+      "trafficChart",
+      daily,
+      [
+        { color: "#e89a72", getter: (day) => day.messages },
+        { color: "#a5b892", getter: (day) => day.api_calls },
+        { color: "#97adba", getter: (day) => day.cache_hits },
+      ],
+      (value) => Math.round(value).toString()
+    );
+    drawDonutChart("tokenChart", [
+      { label: "Input", value: summary.input_tokens, color: "#e89a72" },
+      { label: "Output", value: summary.output_tokens, color: "#e2ba72" },
+      { label: "Reasoning", value: summary.reasoning_tokens, color: "#a5b892" },
+      { label: "Cached", value: summary.cached_tokens, color: "#97adba" },
+    ]);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", renderCharts);
+  } else {
+    renderCharts();
+  }
+
+  let resizeTimer;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(renderCharts, 150);
+  });
+})();
+</script>
+{% endblock %}

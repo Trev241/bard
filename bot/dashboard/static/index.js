@@ -1,16 +1,14 @@
 const socket = io();
 
 const PLAY_SVG = `
-  <?xml version="1.0" encoding="utf-8"?>
-  <svg class="w-12 fill-white" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
     <title>Play</title>
     <path
       d="M133,440a35.37,35.37,0,0,1-17.5-4.67c-12-6.8-19.46-20-19.46-34.33V111c0-14.37,7.46-27.53,19.46-34.33a35.13,35.13,0,0,1,35.77.45L399.12,225.48a36,36,0,0,1,0,61L151.23,434.88A35.5,35.5,0,0,1,133,440Z" />
   </svg>
 `;
 const PAUSE_SVG = `
-  <?xml version="1.0" encoding="utf-8"?>
-  <svg class="w-12 fill-white" viewBox="0 0 32 32" version="1.1" xmlns="http://www.w3.org/2000/svg">
+  <svg viewBox="0 0 32 32" version="1.1" xmlns="http://www.w3.org/2000/svg">
     <title>Pause</title>
     <path d="M5.92 24.096q0 0.832 0.576 1.408t1.44 0.608h4.032q0.832 0 1.44-0.608t0.576-1.408v-16.16q0-0.832-0.576-1.44t-1.44-0.576h-4.032q-0.832 0-1.44 0.576t-0.576 1.44v16.16zM18.016 24.096q0 0.832 0.608 1.408t1.408 0.608h4.032q0.832 0 1.44-0.608t0.576-1.408v-16.16q0-0.832-0.576-1.44t-1.44-0.576h-4.032q-0.832 0-1.408 0.576t-0.608 1.44v16.16z"></path>
   </svg>
@@ -27,22 +25,25 @@ const log = (data) => {
 
 const updatePlaylist = (data) => {
   const tbElement = document.getElementById("nextUp");
+  if (!tbElement || !Array.isArray(data.queue)) return;
   tbElement.innerHTML = "";
+  const countElement = document.getElementById("queueCount");
+  if (countElement) {
+    countElement.textContent = `${data.queue.length} track(s) lined up`;
+  }
   let idx = 1;
 
   for (const track of data.queue.slice(1)) {
     tbElement.innerHTML += `
-      <tr class="mb-6">
-        <td class="pe-4 py-4 hidden md:table-cell">${idx}.</td>
-        <td class="pb-4">
-          <div class="flex items-center">
-            <img class="w-36 md:w-52 rounded" src="${track.thumbnail}" />
-            <div class="line-clamp-2">
-              <h3 class="text-md font-semibold px-4">${track.title}</h3>
-            </div>
+      <tr>
+        <td class="faint hidden md:table-cell queue-index">${idx}.</td>
+        <td>
+          <div class="queue-track">
+            <img class="queue-art" src="${track.thumbnail}" alt="" />
+            <span class="queue-title">${track.title}</span>
           </div>
         </td>
-        <td class="hidden font-extralight md:table-cell px-4 text-center">${track.duration}</td>
+        <td class="faint hidden md:table-cell queue-duration" style="text-align:right;">${track.duration}</td>
       </tr>
     `;
 
@@ -51,10 +52,9 @@ const updatePlaylist = (data) => {
 
   if (data.queue.length === 1) {
     tbElement.innerHTML += `
-      <tr class="italic">
-        <td class="text-center py-8 font-extralight" colspan="3">
-          <p>Looks like nothing else is queued.</p>
-          <p>Why not add another song?</p>
+      <tr>
+        <td colspan="3" class="muted queue-empty">
+          Nothing else queued yet — the room is quiet, so add another song.
         </td>
       </tr>
     `;
@@ -69,11 +69,16 @@ const updatePlayingNow = (data) => {
   const spnElement = document.getElementById("requestedBy");
   const divElement = document.getElementById("backgroundImg");
   const pctElement = document.getElementById("pcNowPlaying");
+  const pcArtElement = document.getElementById("pcNowArt");
+  const pcLinkElement = document.getElementById("pcNowLink");
+  const webpageUrl = data.webpage_url || data.webpage || "#";
 
   imgElement.setAttribute("src", data.thumbnail);
-  ttlElement.setAttribute("href", data.webpage_url);
+  ttlElement.setAttribute("href", webpageUrl);
   ttlElement.textContent = data.title;
   pctElement.textContent = data.title;
+  if (pcArtElement) pcArtElement.setAttribute("src", data.thumbnail);
+  if (pcLinkElement) pcLinkElement.setAttribute("href", webpageUrl);
   spnElement.innerHTML = `on ${data.requester}'s request`;
   divElement.style.backgroundImage = `url('${data.thumbnail}')`;
   btnPlay = PAUSE_SVG;

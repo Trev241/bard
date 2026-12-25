@@ -6,7 +6,7 @@ import discord
 from discord.ext import commands
 
 from bot import EMBED_COLOR_THEME, config, public_url, socketio
-from bot.core.events import SONG_COMPLETE, SONG_START, events
+from bot.core.events import SONG_COMPLETE, SONG_SKIPPED, SONG_START, events
 from bot.core.exceptions import (
     AlreadyConnected,
     AlreadyConnecting,
@@ -38,6 +38,7 @@ class Music(commands.Cog):
 
         events.on(SONG_START, self.on_song_start)
         events.on(SONG_COMPLETE, self.on_song_complete)
+        events.on(SONG_SKIPPED, self.on_song_skipped)
 
         self.load_handlers()
         self.reset()
@@ -57,6 +58,7 @@ class Music(commands.Cog):
     def cog_unload(self):
         events.off(SONG_START, self.on_song_start)
         events.off(SONG_COMPLETE, self.on_song_complete)
+        events.off(SONG_SKIPPED, self.on_song_skipped)
         timeout_task = getattr(self, "_timeout_task", None)
         if timeout_task:
             timeout_task.cancel()
@@ -237,6 +239,29 @@ class Music(commands.Cog):
         task = self.client.loop.create_task(self.start_timeout_timer())
         task.add_done_callback(self._log_task_exception)
 
+    def on_song_skipped(self, song: Song, error=None):
+        log.warning("Skipping unavailable track %s: %s", song.title, error)
+        queue = Music.simplify_queue(list(self.service.queue()))
+        socketio.emit("playlist_update", {"queue": queue})
+        if not queue:
+            socketio.emit("playback_stop")
+
+        if self.ctx is not None:
+            task = self.client.loop.create_task(self.notify_song_skipped(song))
+            task.add_done_callback(self._log_task_exception)
+
+    async def notify_song_skipped(self, song: Song):
+        channel = getattr(self.ctx, "channel", None)
+        if channel is None:
+            return
+
+        try:
+            await channel.send(
+                f'Skipping **{song.title}** — that track is unavailable or could not be loaded.'
+            )
+        except Exception:
+            log.warning("Failed to send unavailable-track message.", exc_info=True)
+
     def on_song_start(self, song: Song):
         socketio.emit(
             "playing_track",
@@ -330,6 +355,9 @@ class Music(commands.Cog):
             await reply_target.reply("Playing a random song.")
         elif result.outcome == QueueOutcome.NO_RESULTS:
             await reply_target.reply(f'No results for "{request.query}" were found.')
+            return
+        elif not self.service.queue() and self.service.now() is None:
+            # Every requested track was unplayable and got skipped while starting.
             return
         else:
             reply_msg = (

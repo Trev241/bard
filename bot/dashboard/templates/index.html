@@ -1,70 +1,144 @@
 {% extends "base.html" %}
 {% block title %}Bard{% endblock %}
 {% block content %}
-<div class="bg-[#FBFBEE] text-black overflow-x-hidden">
-  <section class="flex flex-col justify-evenly h-screen">
-    <div class="scroll"></div>
+<style>
+  .home-shell {
+    max-width: 1140px;
+    margin: 0 auto;
+    padding: 2.8rem 1.6rem 4.8rem;
+  }
 
+  .home-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    align-items: center;
+    gap: 2rem;
+    padding: 1.4rem 0 2.2rem;
+  }
+
+  .home-title {
+    margin: 0.55rem 0 0;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: clamp(3.2rem, 8vw, 6.1rem);
+    font-weight: 400;
+    line-height: 0.9;
+  }
+
+  .home-copy {
+    max-width: 34rem;
+    margin-top: 1.15rem;
+    color: var(--muted);
+    font-size: 0.96rem;
+    line-height: 1.75;
+  }
+
+  .home-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem;
+    margin-top: 1.55rem;
+  }
+
+  .home-art {
+    display: flex;
+    justify-content: center;
+  }
+
+  .home-art img {
+    width: min(100%, 310px);
+    filter: drop-shadow(0 25px 36px rgba(0, 0, 0, 0.35));
+  }
+
+  .home-notes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.9rem;
+    margin-top: 1rem;
+  }
+
+  .home-note {
+    padding: 1.2rem 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: linear-gradient(180deg, rgba(38, 28, 22, 0.96) 0%, rgba(26, 19, 15, 0.97) 100%);
+    box-shadow: var(--shadow);
+    transition: border-color 0.18s ease, transform 0.18s ease;
+  }
+
+  .home-note:hover {
+    border-color: rgba(240, 160, 116, 0.28);
+    transform: translateY(-2px);
+  }
+
+  .home-note h2 {
+    margin: 0;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 400;
+  }
+
+  .home-note p {
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+    font-size: 0.8rem;
+    line-height: 1.65;
+  }
+
+  @media (max-width: 760px) {
+    .home-shell {
+      padding: 1.8rem 1rem 3.6rem;
+    }
+
+    .home-hero,
+    .home-notes {
+      grid-template-columns: 1fr;
+    }
+
+    .home-art {
+      order: -1;
+    }
+
+    .home-art img {
+      width: 165px;
+    }
+  }
+</style>
+
+<main class="home-shell">
+  <section class="home-hero">
     <div>
-      <div class="max-w-screen-xl mx-auto">
-        <div class="flex items-center justify-between">
-          <div class="md:h-[50vh] flex flex-col justify-center">
-            <p class="header-item text-xl md:text-3xl ms-1 md:ms-2 mb-2">
-              <span class="header-item-word">Meet</span>
-              <span class="header-item-word">the</span>
-              <span class="header-item-word">ultimate</span>
-              <span class="header-item-word">cosmic</span>
-              <span class="header-item-word">music</span>
-            </p>
-            <div class="text-[0px] font-faculty-glyphic font-bold">
-              <span class="header-item leading-none header-item-title text-8xl md:text-[9rem]">B</span>
-              <span class="header-item leading-none header-item-title text-8xl md:text-[9rem]">A</span>
-              <span class="header-item leading-none header-item-title text-8xl md:text-[9rem]">R</span>
-              <span class="header-item leading-none header-item-title text-8xl md:text-[9rem]">D</span>
-            </div>
-          </div>
-
-          <div class="md:w-1/4">
-            <img class="hidden md:block md:w-full" id="img-main"
-              src="{{ url_for('static', filename='Bard_Astronaut_29.png') }}">
-          </div>
-        </div>
+      <p class="page-kicker">A small self-hosted music room</p>
+      <h1 class="home-title">Bard</h1>
+      <p class="home-copy">
+        A cozy little Discord companion for playing music, mirroring conversations across languages, and keeping the lights on without making a fuss.
+      </p>
+      <div class="home-actions">
+        <a href="/dashboard" class="btn-primary">Open the music room</a>
+        <a href="/dashboard/translation" class="btn-ghost">Translation settings</a>
+        <a href="/dashboard/analysis" class="btn-ghost">Analysis notes</a>
       </div>
     </div>
 
-    <div
-      class="abilities-container w-full bg-[#0F0C14] text-white font-manrope font-bold flex relative items-center overflow-x-hidden overflow-y-hidden">
-      <div class="abilities relative whitespace-nowrap p-0 m-0">
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">music</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">utility</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">games</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">fun</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">youtube</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">jokes</span>
-        <span class="p-0 md:text-8xl text-4xl inline-block me-4 ability">league</span>
-      </div>
+    <div class="home-art">
+      <img src="{{ url_for('static', filename='Bard_Astronaut_29.png') }}" alt="Bard astronaut illustration">
     </div>
-
-    <div class="scroll"></div>
   </section>
-</div>
 
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js"></script>
-
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/Flip.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/Observer.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollToPlugin.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/Draggable.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/MotionPathPlugin.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/EaselPlugin.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/TextPlugin.min.js"></script>
-
-<!-- RoughEase, ExpoScaleEase and SlowMo are all included in the EasePack file -->
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/EasePack.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/CustomEase.min.js"></script>
-
-<script src="{{ url_for('static', filename='helper-methods.js')}}"></script>
-<script src="{{ url_for('static', filename='index-styles.js') }}"></script>
-
+  <section class="home-notes">
+    <article class="home-note">
+      <h2>Music &amp; queue</h2>
+      <p>Queue songs from Discord, pause or skip from the dashboard, and let autoplay keep the room warm when the queue runs dry.</p>
+    </article>
+    <article class="home-note">
+      <h2>Translation mirrors</h2>
+      <p>Paired channels mirror messages in both directions with local privacy redaction before anything reaches an API.</p>
+    </article>
+    <article class="home-note">
+      <h2>Logs &amp; notes</h2>
+      <p>Check recent logs when something misbehaves, or wander through translation and API cost notes when you are curious.</p>
+    </article>
+  </section>
+</main>
 {% endblock %}

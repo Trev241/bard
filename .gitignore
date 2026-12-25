@@ -170,3 +170,7 @@ stats.db-journal
 head-commit.json
 entries.json
 cache.sqlite3
+analytics.sqlite3
+analytics.sqlite3-journal
+analytics.sqlite3-shm
+analytics.sqlite3-wal

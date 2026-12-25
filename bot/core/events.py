@@ -4,6 +4,7 @@ SONG_START = 1
 SONG_COMPLETE = 2
 SONG_PAUSED = 3
 SONG_RESUMED = 4
+SONG_SKIPPED = 5
 
 
 class EventEmitter:

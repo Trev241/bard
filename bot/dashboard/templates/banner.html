@@ -1,35 +1,143 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
-<div class="bg-gradient-to-br from-[#A76E3A] to-[#F9D866]">
-  <section class="relative max-w-screen-xl mx-auto flex items-center h-screen overflow-hidden p-4 ">
-    <div class="relative z-30">
-      <h1 class="text-5xl md:text-8xl mb-2">Listen to music with Bard
-      </h1>
-      <div
-        class="text-xl md:text-4xl [text-wrap:balance] bg-clip-text bg-gradient-to-r from-slate-200/60 to-50% to-slate-200">
-        ?play <span
-          class="font-bold inline-flex flex-col h-[calc(theme(fontSize.xl)*theme(lineHeight.tight))] md:h-[calc(theme(fontSize.4xl)*theme(lineHeight.tight))] overflow-hidden">
-          <ul class="block animate-text-slide text-left leading-tight [&_li]:block">
-            <li>PSY Gangnam Style</li>
-            <li>International Love</li>
-            <li>Lean on</li>
-            <li>I'm good I'm feeling alright</li>
-            <li aria-hidden="true">PSY Gangnam Style</li>
-          </ul>
-        </span>
+<style>
+  .banner-stage {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    padding: 2.5rem 1.6rem 4.5rem;
+    background:
+      radial-gradient(720px 420px at 18% 20%, rgba(240, 160, 116, 0.16), transparent 62%),
+      radial-gradient(640px 420px at 88% 68%, rgba(173, 192, 154, 0.1), transparent 58%);
+  }
+
+  .banner-inner {
+    width: 100%;
+    max-width: 1080px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    align-items: center;
+    gap: clamp(1.5rem, 4vw, 3rem);
+    padding: clamp(1.25rem, 3vw, 2.2rem);
+    border: 1px solid var(--line);
+    border-radius: 1.15rem;
+    background:
+      radial-gradient(420px 320px at 82% 30%, rgba(240, 160, 116, 0.1), transparent 70%),
+      linear-gradient(135deg, rgba(48, 34, 26, 0.9) 0%, rgba(24, 17, 14, 0.94) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 238, 220, 0.05), 0 28px 64px -42px rgba(0, 0, 0, 0.95);
+  }
+
+  .banner-title {
+    margin: 0.7rem 0 0;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: clamp(2.8rem, 6.5vw, 5.2rem);
+    font-weight: 400;
+    line-height: 0.98;
+  }
+
+  .banner-copy {
+    margin-top: 1.1rem;
+    max-width: 31rem;
+    color: var(--muted);
+    font-size: 0.95rem;
+    line-height: 1.7;
+  }
+
+  .banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.6rem;
+  }
+
+  .banner-note {
+    margin-top: 1.35rem;
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--terracotta);
+    border-radius: 0.75rem;
+    background: rgba(10, 7, 6, 0.35);
+    color: var(--muted);
+    font-size: 0.82rem;
+    line-height: 1.6;
+  }
+
+  .banner-art {
+    display: flex;
+    justify-content: center;
+  }
+
+  .banner-art img {
+    width: min(100%, 320px);
+    filter: drop-shadow(0 24px 34px rgba(0, 0, 0, 0.35));
+  }
+
+  @media (max-width: 760px) {
+    .banner-stage {
+      padding: 1.5rem 1rem 3.5rem;
+    }
+
+    .banner-inner {
+      grid-template-columns: 1fr;
+    }
+
+    .banner-art {
+      order: -1;
+    }
+
+    .banner-art img {
+      width: 170px;
+    }
+  }
+</style>
+
+<section class="banner-stage">
+  <div class="banner-inner">
+    <div>
+      <p class="page-kicker">The room is quiet for now</p>
+      <h1 class="banner-title">Nothing is playing yet.</h1>
+      <p class="banner-copy">
+        Pick a song in Discord with <strong style="color:var(--text);">?play</strong>, and this page will settle into a little listening corner with album art, the queue, and soft controls.
+      </p>
+      <div class="banner-actions">
+        <a href="/" class="btn-primary">Back home</a>
+        <a href="/dashboard/analysis" class="btn-ghost">See translation notes</a>
       </div>
+      <p class="banner-note">
+        Try <span style="color:#f3c9aa;">?play PSY Gangnam Style</span> or queue a playlist link. The dashboard updates live once music starts.
+      </p>
     </div>
 
-    <div id="bannerVideo"></div>
-    <!-- <video id="bannerVideo" autoplay loop muted
-    class="absolute z-10 w-auto min-w-full min-h-full max-w-none brightness-[25%]">
-    <source src="{{ url_for('static', filename='banner.mp4')}}" type="video/mp4" />
-    Your browser does not support the video tag.
-  </video> -->
+    <div class="banner-art">
+      <img src="{{ url_for('static', filename='Bard_Astronaut_29.png') }}" alt="Bard floating in a cozy little space suit">
+    </div>
+  </div>
+</section>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
-    <script src="{{ url_for('static', filename='banner.js') }}"></script>
-  </section>
-</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+<script>
+  (function () {
+    const socket = io();
+    let reloading = false;
+
+    function refreshToPlayer() {
+      if (reloading) return;
+      reloading = true;
+      window.location.reload();
+    }
+
+    socket.on("playing_track", refreshToPlayer);
+    socket.on("playlist_update", function (data) {
+      if (data && Array.isArray(data.queue) && data.queue.length > 0) {
+        refreshToPlayer();
+      }
+    });
+    socket.on("playback_state", function (state) {
+      if (state && state.playing) refreshToPlayer();
+    });
+  })();
+</script>
 {% endblock %}

@@ -12,10 +12,12 @@ from discord.ext import commands
 
 from bot import config
 from bot.core.checks import trusted_only
+from bot.core.llm import OpenAICompatibleLLMClient
 from bot.core.translation import (
     ArgosTranslateProvider,
     GeminiTranslateProvider,
     LanguagePair,
+    OpenCodeTranslateProvider,
     SlangAwareTranslationProvider,
     TranslationCache,
     TranslationError,
@@ -27,12 +29,17 @@ from bot.core.translation import (
 )
 from bot.core.translation_settings import (
     GuildTranslationSettings,
+    LLM_TRANSLATION_PROVIDERS,
+    SUPPORTED_TRANSLATION_PROVIDERS,
     TranslationSettingsStore,
     direction_key,
 )
+from bot.core.translation_analytics import TranslationAnalytics
 from bot.core.writing_feedback import (
     GeminiWritingRewriteProvider,
     GrammalecteWritingFeedbackProvider,
+    LLMWritingFeedbackProvider,
+    LLMWritingRewriteProvider,
     WritingFeedbackError,
     WritingFeedbackRequest,
     WritingFeedbackResult,
@@ -142,10 +149,12 @@ class Translation(commands.Cog):
         channel_pairs,
         writing_feedback_service: Optional[WritingFeedbackService] = None,
         guild_settings: Optional[Dict[int, GuildTranslationSettings]] = None,
+        analytics: Optional[TranslationAnalytics] = None,
     ):
         self.client = client
         self.service = service
         self.writing_feedback_service = writing_feedback_service
+        self.analytics = analytics
         self.channel_pairs = []
         self.guild_settings = {}
         self.registry = TranslationMirrorRegistry(config.TRANSLATION_MIRROR_REGISTRY_SIZE)
@@ -314,6 +323,7 @@ class Translation(commands.Cog):
                     "message_id": message.id,
                     "channel_id": message.channel.id,
                     "author_id": message.author.id,
+                    "redaction_names": self._privacy_names_for_message(message),
                 },
             )
             for message, channel_pair, language_pair, target_channel_id in translatable_batch
@@ -535,6 +545,7 @@ class Translation(commands.Cog):
                         "message_id": message.id,
                         "channel_id": message.channel.id,
                         "author_id": message.author.id,
+                        "redaction_names": self._privacy_names_for_message(message),
                     },
                 )
             )
@@ -640,6 +651,61 @@ class Translation(commands.Cog):
                 mirror_reply_label=self._reply_label_for_result(message, result),
             )
         )
+        self._record_translation_analytics(message, language_pair, result)
+
+    def _record_translation_analytics(
+        self,
+        message: discord.Message,
+        language_pair: LanguagePair,
+        result: TranslationResult,
+    ) -> None:
+        if self.analytics is None:
+            return
+        metadata = result.metadata or {}
+        self.analytics.record_translation(
+            source_text=getattr(message, "content", ""),
+            translated_text=result.translated_text,
+            source_lang=language_pair.source,
+            target_lang=language_pair.target,
+            provider=result.provider,
+            guild_id=getattr(getattr(message, "guild", None), "id", None),
+            channel_id=getattr(getattr(message, "channel", None), "id", None),
+            was_translated=result.provider != "passthrough",
+            cache_hit=result.cache_hit,
+            api_called=bool(metadata.get("api_called")),
+            api_call_share=metadata.get("api_call_share", 0.0),
+            batch_size=metadata.get("batch_size", 1),
+            model=metadata.get("model", ""),
+            usage=metadata.get("usage") or {},
+            cost=metadata.get("cost"),
+            list_cost=metadata.get("list_cost"),
+            allowance=metadata.get("allowance"),
+            latency_seconds=metadata.get("latency_seconds", 0.0),
+            redaction_names=self._privacy_names_for_message(message),
+        )
+
+    @staticmethod
+    def _privacy_names_for_message(message: discord.Message):
+        names = set()
+
+        def add_user(user):
+            if user is None:
+                return
+            for attribute in ("display_name", "global_name", "name"):
+                value = getattr(user, attribute, None)
+                if value:
+                    names.add(str(value))
+
+        add_user(getattr(message, "author", None))
+        for user in getattr(message, "mentions", None) or ():
+            add_user(user)
+        reference = getattr(message, "reference", None)
+        resolved = getattr(reference, "resolved", None)
+        add_user(getattr(resolved, "author", None))
+        guild = getattr(message, "guild", None)
+        if guild is not None and getattr(guild, "name", None):
+            names.add(str(guild.name))
+        return tuple(sorted(names))
 
     async def _send_mirrored_message(
         self,
@@ -804,7 +870,38 @@ class Translation(commands.Cog):
             return True
         if message.author.bot:
             return True
-        return self.registry.contains_message(message.id)
+        if self.registry.contains_message(message.id):
+            return True
+        return self._is_junk_message(message)
+
+    @staticmethod
+    def _is_junk_message(message: discord.Message) -> bool:
+        # Attachments, stickers, embeds, polls, and system events are mirrored
+        # by Discord itself or are not translatable conversation text.
+        for attribute in (
+            "attachments",
+            "stickers",
+            "embeds",
+            "components",
+            "poll",
+        ):
+            value = getattr(message, attribute, None)
+            if value:
+                return True
+
+        is_system = getattr(message, "is_system", None)
+        if callable(is_system):
+            try:
+                if is_system():
+                    return True
+            except TypeError:
+                pass
+
+        message_type = getattr(message, "type", None)
+        type_name = str(
+            getattr(message_type, "name", message_type) or ""
+        ).casefold()
+        return type_name not in {"", "none", "default", "reply"}
 
     @staticmethod
     def _is_low_value_translation_message(content: str) -> bool:
@@ -856,7 +953,10 @@ class Translation(commands.Cog):
         settings = self.guild_settings.get(channel_pair.guild_id)
         if settings is None:
             return False
-        return settings.provider_for(language_pair.source, language_pair.target) == "gemini"
+        return (
+            settings.provider_for(language_pair.source, language_pair.target)
+            in LLM_TRANSLATION_PROVIDERS
+        )
 
     def _auto_rewrite_threshold_for(self, message: discord.Message) -> Optional[int]:
         settings = self._settings_for_message(message)
@@ -1239,6 +1339,8 @@ def build_translation_service(channel_pairs, guild_settings=None) -> Translation
     providers = []
     argos_pairs = []
     gemini_pairs = []
+    llm_pairs = []
+    llm_provider_names = LLM_TRANSLATION_PROVIDERS - {"gemini"}
     for pair in language_pairs:
         provider_names = {
             provider_name
@@ -1248,7 +1350,9 @@ def build_translation_service(channel_pairs, guild_settings=None) -> Translation
         }
 
         for provider_name in provider_names:
-            if provider_name == "argos":
+            if provider_name in llm_provider_names:
+                llm_pairs.append(pair)
+            elif provider_name == "argos":
                 argos_pairs.append(pair)
             elif provider_name == "gemini":
                 gemini_pairs.append(pair)
@@ -1265,7 +1369,21 @@ def build_translation_service(channel_pairs, guild_settings=None) -> Translation
     )
     argos_pairs = dedupe_pairs(argos_pairs)
     gemini_pairs = dedupe_pairs(gemini_pairs)
+    llm_pairs = dedupe_pairs(llm_pairs)
 
+    if llm_pairs:
+        providers.append(
+            OpenCodeTranslateProvider(
+                llm_pairs,
+                client=build_llm_client(
+                    model=config.TRANSLATION_LLM_MODEL,
+                    timeout_seconds=config.TRANSLATION_LLM_TIMEOUT_SECONDS,
+                    rate_limit_cooldown_seconds=(
+                        config.TRANSLATION_LLM_COOLDOWN_SECONDS
+                    ),
+                ),
+            )
+        )
     if argos_pairs:
         providers.append(ArgosTranslateProvider(argos_pairs))
     if gemini_pairs:
@@ -1304,32 +1422,80 @@ def build_translation_cache():
     return TranslationCache(max_size=config.TRANSLATION_CACHE_SIZE)
 
 
+def build_llm_client(
+    *,
+    model="",
+    timeout_seconds=None,
+    rate_limit_cooldown_seconds=None,
+) -> OpenAICompatibleLLMClient:
+    settings = config.llm_provider_config(
+        config.LLM_PROVIDER,
+        model=model,
+        timeout_seconds=timeout_seconds,
+        rate_limit_cooldown_seconds=rate_limit_cooldown_seconds,
+    )
+    return OpenAICompatibleLLMClient(settings)
+
+
 def build_writing_feedback_service() -> Optional[WritingFeedbackService]:
     if not config.WRITING_FEEDBACK_ENABLED:
         return None
 
-    if config.WRITING_FEEDBACK_PROVIDER != "grammalecte":
+    provider_name = config.WRITING_FEEDBACK_PROVIDER
+    llm_provider_names = LLM_TRANSLATION_PROVIDERS - {"gemini"}
+    shared_llm_client = None
+
+    if provider_name in llm_provider_names:
+        shared_llm_client = build_llm_client(
+            model=config.WRITING_FEEDBACK_LLM_MODEL,
+            timeout_seconds=config.WRITING_FEEDBACK_LLM_TIMEOUT_SECONDS,
+            rate_limit_cooldown_seconds=(
+                config.WRITING_FEEDBACK_LLM_RATE_LIMIT_COOLDOWN_SECONDS
+            ),
+        )
+        feedback_provider = LLMWritingFeedbackProvider(
+            config.WRITING_FEEDBACK_LANGUAGES,
+            client=shared_llm_client,
+        )
+    elif provider_name == "grammalecte":
+        feedback_provider = GrammalecteWritingFeedbackProvider(
+            config.WRITING_FEEDBACK_LANGUAGES
+        )
+    else:
         raise ValueError(
-            f"Unsupported writing feedback provider: {config.WRITING_FEEDBACK_PROVIDER}"
+            f"Unsupported writing feedback provider: {provider_name}"
         )
 
-    rewrite_provider = build_writing_rewrite_provider()
+    rewrite_provider = build_writing_rewrite_provider(client=shared_llm_client)
     return WritingFeedbackService(
-        [GrammalecteWritingFeedbackProvider(config.WRITING_FEEDBACK_LANGUAGES)],
+        [feedback_provider],
         rewrite_provider=rewrite_provider,
         score_threshold=config.WRITING_FEEDBACK_SCORE_THRESHOLD,
         recommend_threshold=config.WRITING_FEEDBACK_RECOMMEND_THRESHOLD,
     )
 
 
-def build_writing_rewrite_provider():
-    if config.WRITING_FEEDBACK_LLM_PROVIDER == "none":
+def build_writing_rewrite_provider(client=None):
+    provider_name = config.WRITING_FEEDBACK_LLM_PROVIDER
+    if provider_name == "none":
         return None
 
-    if config.WRITING_FEEDBACK_LLM_PROVIDER != "gemini":
+    llm_provider_names = LLM_TRANSLATION_PROVIDERS - {"gemini"}
+    if provider_name in llm_provider_names:
+        if client is None:
+            client = build_llm_client(
+                model=config.WRITING_FEEDBACK_LLM_MODEL,
+                timeout_seconds=config.WRITING_FEEDBACK_LLM_TIMEOUT_SECONDS,
+                rate_limit_cooldown_seconds=(
+                    config.WRITING_FEEDBACK_LLM_RATE_LIMIT_COOLDOWN_SECONDS
+                ),
+            )
+        return LLMWritingRewriteProvider(client=client)
+
+    if provider_name != "gemini":
         raise ValueError(
             "Unsupported writing feedback LLM provider: "
-            f"{config.WRITING_FEEDBACK_LLM_PROVIDER}"
+            f"{provider_name}"
         )
 
     return GeminiWritingRewriteProvider(
@@ -1340,6 +1506,12 @@ def build_writing_rewrite_provider():
             config.WRITING_FEEDBACK_LLM_RATE_LIMIT_COOLDOWN_SECONDS
         ),
     )
+
+
+def build_translation_analytics() -> Optional[TranslationAnalytics]:
+    if not config.TRANSLATION_ANALYTICS_ENABLED:
+        return None
+    return TranslationAnalytics(config.TRANSLATION_ANALYTICS_FILE)
 
 
 async def setup(client):
@@ -1355,6 +1527,7 @@ async def setup(client):
             channel_pairs,
             writing_feedback_service,
             guild_settings,
+            analytics=build_translation_analytics(),
         )
     )
 

@@ -85,6 +85,33 @@ Important files:
 - `bot/cogs/events.py`
 - `bot/core/github_issues.py`
 
+### Translation Mirrors And Analysis
+
+Bard can mirror messages between paired channels in different languages.
+Translation uses DeepSeek V4.1 Flash through OpenCode Go by default, configured
+with `OPENCODE_KEY` and the generic OpenAI-compatible LLM settings.
+
+Translation requests are anonymized locally with deterministic privacy rules
+before being submitted to an external API. Rules redact names, URLs, emails,
+mentions, IDs, phone numbers, addresses, handles, and configured terms using
+reversible `[[PII_n]]` placeholders.
+
+The translation analysis engine persists aggregate translation-flow and API cost
+metrics in SQLite: translated message counts, word frequencies, detected
+topics, emojis, redaction categories, cache hits, API calls, token usage,
+actual/list costs, allowance, latency, and per-model/per-direction breakdowns.
+The modern dashboard exposes charts and tables at `/dashboard/analysis`.
+
+Important files:
+
+- `bot/core/privacy.py`
+- `bot/core/translation.py`
+- `bot/core/translation_analytics.py`
+- `bot/cogs/translation.py`
+- `bot/resources/translation/privacy_rules.json`
+- `bot/dashboard/templates/analysis.html`
+- `bot/dashboard/templates/base.html`
+
 ### Logging And Debugging
 
 Bard writes runtime logs to a rotating log file so errors can be inspected after the fact without unbounded log growth.

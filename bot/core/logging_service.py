@@ -24,6 +24,8 @@ def sensitive_values():
     return [
         config.TOKEN,
         config.WEBHOOK_SECRET,
+        config.OPENCODE_KEY,
+        config.LLM_API_KEY,
         config.WRITING_FEEDBACK_GEMINI_API_KEY,
     ]
 

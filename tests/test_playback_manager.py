@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from bot.core.events import SONG_SKIPPED, events
 from bot.core.models import Song
 from bot.core.playback import PlaybackManager
 
@@ -158,6 +159,27 @@ async def test_next_skips_track_when_hydration_fails():
     assert list(manager.queue) == []
     assert manager.curr_song is None
     assert manager.idle is True
+
+
+@pytest.mark.asyncio
+async def test_next_emits_skipped_event_when_hydration_fails():
+    song = make_song("Track A")
+    manager = make_manager(song)
+    error = ValueError("Video unavailable")
+    skipped = []
+
+    def on_skipped(*, song, error):
+        skipped.append((song, error))
+
+    events.on(SONG_SKIPPED, on_skipped)
+    try:
+        manager.resolver = SimpleNamespace(hydrate=lambda song: (_ for _ in ()).throw(error))
+        await manager.next()
+    finally:
+        events.off(SONG_SKIPPED, on_skipped)
+
+    assert skipped == [(song, error)]
+    assert list(manager.queue) == []
 
 
 @pytest.mark.asyncio

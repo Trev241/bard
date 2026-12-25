@@ -3,6 +3,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from bot.core.llm import LLMProviderConfig
 from bot.core.translation_settings import TranslationSettingsStore
 
 load_dotenv()
@@ -94,6 +95,14 @@ TRANSLATION_GEMINI_RATE_LIMIT_COOLDOWN_SECONDS = parse_float_env(
     "TRANSLATION_GEMINI_RATE_LIMIT_COOLDOWN_SECONDS",
     60.0,
 )
+TRANSLATION_LLM_TIMEOUT_SECONDS = parse_float_env(
+    "TRANSLATION_LLM_TIMEOUT_SECONDS",
+    15.0,
+)
+TRANSLATION_LLM_COOLDOWN_SECONDS = parse_float_env(
+    "TRANSLATION_LLM_COOLDOWN_SECONDS",
+    TRANSLATION_GEMINI_RATE_LIMIT_COOLDOWN_SECONDS,
+)
 TRANSLATION_GEMINI_BATCH_ENABLED = parse_bool_env(
     "TRANSLATION_GEMINI_BATCH_ENABLED",
     True,
@@ -106,10 +115,28 @@ DEFAULT_TRANSLATION_GEMINI_BATCH_MAX_SIZE = parse_int_env(
     "TRANSLATION_GEMINI_BATCH_MAX_SIZE",
     10,
 )
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "opencode").strip().casefold() or "opencode"
+OPENCODE_KEY = os.getenv(
+    "OPENCODE_KEY",
+    os.getenv("OPENCODE_API_KEY", ""),
+)
+OPENCODE_BASE_URL = os.getenv(
+    "OPENCODE_BASE_URL",
+    "https://opencode.ai/zen/go/v1",
+)
+OPENCODE_MODEL = os.getenv("OPENCODE_MODEL", "deepseek-v4.1-flash")
+LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "none").strip().casefold()
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "")
+TRANSLATION_LLM_MODEL = os.getenv("TRANSLATION_LLM_MODEL", "")
+WRITING_FEEDBACK_LLM_MODEL = os.getenv("WRITING_FEEDBACK_LLM_MODEL", "")
+
 WRITING_FEEDBACK_ENABLED = parse_bool_env("WRITING_FEEDBACK_ENABLED", False)
-WRITING_FEEDBACK_PROVIDER = os.getenv(
-    "WRITING_FEEDBACK_PROVIDER", "grammalecte"
-).strip().casefold()
+WRITING_FEEDBACK_PROVIDER = (
+    os.getenv("WRITING_FEEDBACK_PROVIDER", "opencode").strip().casefold()
+    or "opencode"
+)
 WRITING_FEEDBACK_LANGUAGES = {
     language.strip().casefold()
     for language in os.getenv("WRITING_FEEDBACK_LANGUAGES", "fr").split(",")
@@ -122,9 +149,10 @@ WRITING_FEEDBACK_RECOMMEND_THRESHOLD = parse_int_env(
     "WRITING_FEEDBACK_RECOMMEND_THRESHOLD", 45
 )
 WRITING_FEEDBACK_MAX_ISSUES = parse_int_env("WRITING_FEEDBACK_MAX_ISSUES", 3)
-WRITING_FEEDBACK_LLM_PROVIDER = os.getenv(
-    "WRITING_FEEDBACK_LLM_PROVIDER", "none"
-).strip().casefold()
+WRITING_FEEDBACK_LLM_PROVIDER = (
+    os.getenv("WRITING_FEEDBACK_LLM_PROVIDER", "opencode").strip().casefold()
+    or "opencode"
+)
 WRITING_FEEDBACK_GEMINI_API_KEY = os.getenv("WRITING_FEEDBACK_GEMINI_API_KEY", "")
 WRITING_FEEDBACK_GEMINI_MODEL = os.getenv(
     "WRITING_FEEDBACK_GEMINI_MODEL",
@@ -136,6 +164,55 @@ WRITING_FEEDBACK_LLM_TIMEOUT_SECONDS = parse_float_env(
 WRITING_FEEDBACK_LLM_RATE_LIMIT_COOLDOWN_SECONDS = parse_float_env(
     "WRITING_FEEDBACK_LLM_RATE_LIMIT_COOLDOWN_SECONDS", 300.0
 )
+
+
+DEFAULT_OPENAI_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+}
+
+
+def llm_provider_config(
+    provider_name=None,
+    *,
+    model="",
+    timeout_seconds=None,
+    rate_limit_cooldown_seconds=None,
+    reasoning_effort=None,
+):
+    provider = str(provider_name or LLM_PROVIDER or "opencode").strip().casefold()
+    api_key = LLM_API_KEY
+    base_url = LLM_BASE_URL
+    selected_model = model or LLM_MODEL
+
+    if provider in {"opencode", "opencode-go", "opencode_go"}:
+        api_key = api_key or OPENCODE_KEY
+        base_url = base_url or OPENCODE_BASE_URL
+        selected_model = selected_model or OPENCODE_MODEL
+
+    if not base_url:
+        base_url = DEFAULT_OPENAI_BASE_URLS.get(provider, "")
+
+    return LLMProviderConfig(
+        name=provider,
+        api_key=api_key,
+        base_url=base_url,
+        model=selected_model,
+        timeout_seconds=(
+            TRANSLATION_LLM_TIMEOUT_SECONDS
+            if timeout_seconds is None
+            else timeout_seconds
+        ),
+        rate_limit_cooldown_seconds=(
+            TRANSLATION_LLM_COOLDOWN_SECONDS
+            if rate_limit_cooldown_seconds is None
+            else rate_limit_cooldown_seconds
+        ),
+        reasoning_effort=(
+            LLM_REASONING_EFFORT
+            if reasoning_effort is None
+            else reasoning_effort
+        ),
+    )
 
 
 LOG_DIR = BASE_DIR / "logs"
@@ -162,6 +239,16 @@ TRANSLATION_CACHE_FILE = Path(
     os.getenv(
         "TRANSLATION_CACHE_FILE",
         str(TRANSLATION_RESOURCES_DIR / "cache.sqlite3"),
+    )
+)
+TRANSLATION_ANALYTICS_ENABLED = parse_bool_env(
+    "TRANSLATION_ANALYTICS_ENABLED",
+    True,
+)
+TRANSLATION_ANALYTICS_FILE = Path(
+    os.getenv(
+        "TRANSLATION_ANALYTICS_FILE",
+        str(TRANSLATION_RESOURCES_DIR / "analytics.sqlite3"),
     )
 )
 

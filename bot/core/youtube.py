@@ -1,4 +1,5 @@
 import logging
+import shutil
 
 import yt_dlp
 
@@ -17,21 +18,42 @@ def youtube_logger():
     return logger
 
 
+def js_runtime_options():
+    """Enable any JavaScript runtime installed on the host for yt-dlp/EJS."""
+    runtimes = {}
+    for runtime_name in ("node", "deno", "bun"):
+        runtime_path = shutil.which(runtime_name)
+        if runtime_path:
+            runtimes[runtime_name] = {"path": runtime_path}
+    return runtimes
+
+
+def _with_js_runtimes(options):
+    runtimes = js_runtime_options()
+    if runtimes:
+        options["js_runtimes"] = runtimes
+    return options
+
+
 def ytdlp_options():
-    return {
-        "format": "bestaudio[acodec=opus]/bestaudio",
-        "cookiefile": str(config.COOKIES_FILE),
-        "verbose": False,
-        "quiet": False,
-        "logger": youtube_logger(),
-    }
+    return _with_js_runtimes(
+        {
+            "format": "bestaudio[acodec=opus]/bestaudio",
+            "cookiefile": str(config.COOKIES_FILE),
+            "verbose": False,
+            "quiet": False,
+            "logger": youtube_logger(),
+        }
+    )
 
 
 def flat_ytdlp_options():
-    return {
-        "extract_flat": True,
-        "quiet": True,
-    }
+    return _with_js_runtimes(
+        {
+            "extract_flat": True,
+            "quiet": True,
+        }
+    )
 
 
 def create_ytdlp(flat=False):

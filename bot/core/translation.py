@@ -12,6 +12,16 @@ from typing import Iterable, Optional, Protocol, Sequence, Tuple
 
 import requests
 
+from bot.core.llm import (
+    DEFAULT_OPENCODE_BASE_URL,
+    DEFAULT_OPENCODE_MODEL,
+    LLMError,
+    LLMProviderConfig,
+    OpenAICompatibleLLMClient,
+    parse_json_content,
+)
+from bot.core.privacy import PrivacyRedactor
+
 
 log = logging.getLogger(__name__)
 DEFAULT_NORMALIZATION_RULES_PATH = (
@@ -50,6 +60,8 @@ class TranslationResult:
     pair: LanguagePair
     alternatives: Tuple[str, ...] = ()
     notes: Tuple[str, ...] = ()
+    metadata: dict = field(default_factory=dict, compare=False)
+    cache_hit: bool = field(default=False, compare=False)
 
 
 class TranslationProvider(Protocol):
@@ -325,7 +337,7 @@ class TranslationService:
             cache_namespace = self._cache_namespace(provider, normalized_request)
             cached = self.cache.get(normalized_request, namespace=cache_namespace)
             if cached is not None:
-                results[index] = cached
+                results[index] = self._as_cache_hit(cached)
                 continue
             pending_by_namespace.setdefault(
                 (id(provider), cache_namespace),
@@ -363,6 +375,23 @@ class TranslationService:
                 results[index] = result
 
         return tuple(result for result in results if result is not None)
+
+    @staticmethod
+    def _as_cache_hit(result: TranslationResult) -> TranslationResult:
+        return TranslationResult(
+            translated_text=result.translated_text,
+            provider=result.provider,
+            source_text=result.source_text,
+            pair=result.pair,
+            alternatives=result.alternatives,
+            notes=result.notes,
+            cache_hit=True,
+            metadata={
+                **(result.metadata or {}),
+                "api_called": False,
+                "api_call_share": 0.0,
+            },
+        )
 
     @staticmethod
     def _translate_many_sync(
@@ -523,6 +552,8 @@ class SlangAwareTranslationProvider:
             pair=result.pair,
             alternatives=result.alternatives,
             notes=result.notes + normalization.notes,
+            metadata=result.metadata,
+            cache_hit=result.cache_hit,
         )
 
     def translate_many_sync(
@@ -571,6 +602,8 @@ class SlangAwareTranslationProvider:
                     pair=result.pair,
                     alternatives=result.alternatives,
                     notes=result.notes + normalization.notes,
+                    metadata=result.metadata,
+                    cache_hit=result.cache_hit,
                 )
             )
         return tuple(patched_results)
@@ -647,7 +680,15 @@ class TranslationProviderRouter:
 
     def cache_key_for_request(self, request: TranslationRequest) -> str:
         provider = self._select_provider_for_request(request)
-        provider_name = provider.name if provider is not None else "none"
+        if provider is not None:
+            provider_cache_key = getattr(provider, "cache_key_for_request", None)
+            provider_name = (
+                str(provider_cache_key(request))
+                if provider_cache_key is not None
+                else str(provider.name)
+            )
+        else:
+            provider_name = "none"
         guild_id = request.context.get("guild_id") or ""
         return (
             f"router:{guild_id}:"
@@ -683,7 +724,14 @@ class TranslationProviderRouter:
             return None
 
         for provider in self.providers:
-            if provider.name.casefold() == provider_name and provider.supports(pair):
+            provider_names = {
+                str(provider.name).casefold(),
+                *(
+                    str(alias).casefold()
+                    for alias in getattr(provider, "aliases", ())
+                ),
+            }
+            if provider_name in provider_names and provider.supports(pair):
                 return provider
         return None
 
@@ -700,6 +748,7 @@ class GeminiTranslateProvider:
         model: str,
         timeout_seconds: float = 4.0,
         rate_limit_cooldown_seconds: float = 60.0,
+        redactor: Optional[PrivacyRedactor] = None,
         session=None,
     ):
         self.language_pairs = {
@@ -710,6 +759,7 @@ class GeminiTranslateProvider:
         self.model = self.models[0] if self.models else ""
         self.timeout_seconds = timeout_seconds
         self.rate_limit_cooldown_seconds = max(0.0, rate_limit_cooldown_seconds)
+        self.redactor = redactor or PrivacyRedactor()
         self.session = session or requests.Session()
         self._cooldown_until = 0.0
 
@@ -731,11 +781,22 @@ class GeminiTranslateProvider:
                 f"Gemini translation rate-limit cooldown active for {remaining}s."
             )
 
+        redaction = self._redaction_for_request(request)
+        redacted_request = TranslationRequest(
+            text=redaction.text,
+            pair=request.pair,
+            context=request.context,
+        )
         last_error = None
         rate_limited_responses = []
         for model in self.models:
             try:
-                return self._translate_with_model(request, model)
+                result = self._translate_with_model(redacted_request, model)
+                return self._restore_translation_result(
+                    result,
+                    request,
+                    redaction,
+                )
             except TranslationError as exc:
                 last_error = exc
                 response = getattr(exc.__cause__, "response", None)
@@ -766,11 +827,32 @@ class GeminiTranslateProvider:
                 f"Gemini translation rate-limit cooldown active for {remaining}s."
             )
 
+        redactions = [self._redaction_for_request(request) for request in requests]
+        redacted_requests = [
+            TranslationRequest(
+                text=redaction.text,
+                pair=request.pair,
+                context=request.context,
+            )
+            for request, redaction in zip(requests, redactions)
+        ]
         last_error = None
         rate_limited_responses = []
         for model in self.models:
             try:
-                return self._translate_many_with_model(requests, model)
+                results = self._translate_many_with_model(redacted_requests, model)
+                return tuple(
+                    self._restore_translation_result(
+                        result,
+                        request,
+                        redaction,
+                    )
+                    for request, result, redaction in zip(
+                        requests,
+                        results,
+                        redactions,
+                    )
+                )
             except TranslationError as exc:
                 last_error = exc
                 response = getattr(exc.__cause__, "response", None)
@@ -787,6 +869,7 @@ class GeminiTranslateProvider:
         request: TranslationRequest,
         model: str,
     ) -> TranslationResult:
+        started_at = time.monotonic()
         response = self.session.post(
             self.endpoint_for_model(model),
             headers={
@@ -799,8 +882,11 @@ class GeminiTranslateProvider:
                         {
                             "text": (
                                 "You are a translation engine. Return only JSON. "
-                                "Preserve names, links, emojis, punctuation, tone, "
-                                "and Discord-style casualness."
+                                "The input is anonymous and may contain placeholders "
+                                "like [[PII_1]]. Preserve every placeholder exactly "
+                                "unchanged; never translate, remove, or invent them. "
+                                "Preserve links, emojis, punctuation, tone, and "
+                                "Discord-style casualness."
                             )
                         }
                     ],
@@ -846,8 +932,9 @@ class GeminiTranslateProvider:
             ) from exc
 
         try:
-            translated_text = self.translated_text_from_payload(response.json())
-        except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            payload = response.json()
+            translated_text = self.translated_text_from_payload(payload)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise TranslationError("Gemini returned an invalid translation.") from exc
 
         if not translated_text:
@@ -858,6 +945,14 @@ class GeminiTranslateProvider:
             provider=self.name,
             source_text=request.text,
             pair=request.pair,
+            metadata={
+                "api_called": True,
+                "api_call_share": 1.0,
+                "batch_size": 1,
+                "model": model,
+                "usage": self._usage_from_payload(payload),
+                "latency_seconds": time.monotonic() - started_at,
+            },
         )
 
     def _translate_many_with_model(
@@ -869,6 +964,7 @@ class GeminiTranslateProvider:
         if any(request.pair != pair for request in requests):
             return tuple(self._translate_with_model(request, model) for request in requests)
 
+        started_at = time.monotonic()
         response = self.session.post(
             self.endpoint_for_model(model),
             headers={
@@ -881,8 +977,11 @@ class GeminiTranslateProvider:
                         {
                             "text": (
                                 "You are a translation engine. Return only JSON. "
-                                "Preserve names, links, emojis, punctuation, tone, "
-                                "and Discord-style casualness. Translate each item "
+                                "The input is anonymous and may contain placeholders "
+                                "like [[PII_1]]. Preserve every placeholder exactly "
+                                "unchanged; never translate, remove, or invent them. "
+                                "Preserve links, emojis, punctuation, tone, and "
+                                "Discord-style casualness. Translate each item "
                                 "independently and keep each id unchanged."
                             )
                         }
@@ -938,10 +1037,12 @@ class GeminiTranslateProvider:
             ) from exc
 
         try:
-            translations = self.translations_from_payload(response.json())
+            payload = response.json()
+            translations = self.translations_from_payload(payload)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise TranslationError("Gemini returned an invalid translation batch.") from exc
 
+        share = 1.0 / max(1, len(requests))
         results = []
         for index, request in enumerate(requests):
             item_id = self.batch_item_id(index)
@@ -956,9 +1057,78 @@ class GeminiTranslateProvider:
                     provider=self.name,
                     source_text=request.text,
                     pair=request.pair,
+                    metadata={
+                        "api_called": True,
+                        "api_call_share": share,
+                        "batch_size": len(requests),
+                        "model": model,
+                        "usage": self._usage_from_payload(payload),
+                        "latency_seconds": time.monotonic() - started_at,
+                    },
                 )
             )
         return tuple(results)
+
+    def _redaction_for_request(self, request: TranslationRequest):
+        return self.redactor.redact(
+            request.text,
+            names=(request.context or {}).get("redaction_names"),
+            context=request.context,
+        )
+
+    def _restore_translation_result(
+        self,
+        result: TranslationResult,
+        original_request: TranslationRequest,
+        redaction,
+    ) -> TranslationResult:
+        return TranslationResult(
+            translated_text=self.redactor.restore(
+                result.translated_text,
+                redaction.mapping,
+            ),
+            provider=result.provider,
+            source_text=original_request.text,
+            pair=result.pair,
+            alternatives=tuple(
+                self.redactor.restore(item, redaction.mapping)
+                for item in result.alternatives
+            ),
+            notes=tuple(
+                self.redactor.restore(item, redaction.mapping)
+                for item in result.notes
+            ),
+            metadata={
+                **(result.metadata or {}),
+                "redactions": dict(redaction.categories),
+                "redaction_count": sum(redaction.categories.values()),
+                "redacted": bool(redaction.mapping),
+            },
+            cache_hit=result.cache_hit,
+        )
+
+    @staticmethod
+    def _usage_from_payload(payload: dict) -> dict:
+        usage = payload.get("usageMetadata") if isinstance(payload, dict) else None
+        if not isinstance(usage, dict):
+            return {}
+
+        def number(key):
+            try:
+                return int(usage.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        input_tokens = number("promptTokenCount")
+        output_tokens = number("candidatesTokenCount")
+        total_tokens = number("totalTokenCount") or input_tokens + output_tokens
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "reasoning_tokens": number("thoughtsTokenCount"),
+            "cached_tokens": number("cachedContentTokenCount"),
+        }
 
     @classmethod
     def translated_text_from_payload(cls, payload: dict) -> str:
@@ -1018,6 +1188,316 @@ class GeminiTranslateProvider:
             cooldown_seconds = self.rate_limit_cooldown_seconds
 
         self._cooldown_until = time.monotonic() + max(0.0, cooldown_seconds)
+
+
+class OpenAICompatibleTranslateProvider:
+    """Translation provider backed by any OpenAI-compatible chat endpoint."""
+
+    name = "opencode"
+    aliases = ("opencode", "opencode-go", "llm", "openai", "openai-compatible")
+    SYSTEM_PROMPT = (
+        "You are a translation engine. Return only JSON. "
+        "The input is anonymous and may contain placeholders like [[PII_1]]. "
+        "Preserve every placeholder exactly unchanged; never translate, remove, "
+        "or invent them. Preserve links, emojis, punctuation, tone, "
+        "and Discord-style casualness."
+    )
+
+    def __init__(
+        self,
+        language_pairs: Iterable[LanguagePair],
+        *,
+        client: Optional[OpenAICompatibleLLMClient] = None,
+        api_key: str = "",
+        base_url: str = DEFAULT_OPENCODE_BASE_URL,
+        model: str = DEFAULT_OPENCODE_MODEL,
+        timeout_seconds: float = 15.0,
+        rate_limit_cooldown_seconds: float = 60.0,
+        redactor: Optional[PrivacyRedactor] = None,
+        session=None,
+        name: str = "opencode",
+    ):
+        self.language_pairs = {
+            (pair.source.casefold(), pair.target.casefold())
+            for pair in language_pairs
+        }
+        self.name = name
+        self.redactor = redactor or PrivacyRedactor()
+        self.client = client or OpenAICompatibleLLMClient(
+            LLMProviderConfig(
+                name=name,
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                timeout_seconds=timeout_seconds,
+                rate_limit_cooldown_seconds=rate_limit_cooldown_seconds,
+            ),
+            session=session,
+        )
+
+    def supports(self, pair: LanguagePair) -> bool:
+        return (pair.source.casefold(), pair.target.casefold()) in self.language_pairs
+
+    def warmup_sync(self) -> None:
+        return None
+
+    def cache_key_for_request(self, request: TranslationRequest) -> str:
+        cached_key = getattr(self.client, "cached_key", None)
+        backend = cached_key() if cached_key is not None else self.client.name
+        return f"{self.name}:{backend}"
+
+    def translate_sync(self, request: TranslationRequest) -> TranslationResult:
+        started_at = time.monotonic()
+        redaction = self._redaction_for_request(request)
+        try:
+            data, completion = self._complete_json_with_metadata(
+                system_prompt=self.SYSTEM_PROMPT,
+                user_prompt=(
+                    f"Translate from {request.pair.source} to "
+                    f"{request.pair.target}:\n{redaction.text}\n\n"
+                    'Return exactly: {"translated_text":"..."}'
+                ),
+                max_tokens=1024,
+                temperature=0.1,
+            )
+        except LLMError as exc:
+            raise TranslationError(
+                f"{self.name} failed to translate {request.pair.source} -> "
+                f"{request.pair.target}: {exc}"
+            ) from exc
+
+        translated_text = self.translated_text_from_data(data)
+        if not translated_text:
+            raise TranslationError(f"{self.name} returned an empty translation.")
+
+        return TranslationResult(
+            translated_text=self.redactor.restore(
+                translated_text,
+                redaction.mapping,
+            ),
+            provider=self.name,
+            source_text=request.text,
+            pair=request.pair,
+            alternatives=tuple(
+                self.redactor.restore(item, redaction.mapping)
+                for item in self._string_tuple(data.get("alternatives"))
+            ),
+            notes=tuple(
+                self.redactor.restore(item, redaction.mapping)
+                for item in self._string_tuple(data.get("notes"))
+            ),
+            metadata=self._metadata_for_completion(
+                completion,
+                redaction=redaction,
+                request=request,
+                started_at=started_at,
+                batch_size=1,
+                api_call_share=1.0,
+            ),
+        )
+
+    def translate_many_sync(
+        self,
+        requests: Sequence[TranslationRequest],
+    ) -> Tuple[TranslationResult, ...]:
+        if not requests:
+            return ()
+        if len(requests) == 1:
+            return (self.translate_sync(requests[0]),)
+
+        pair = requests[0].pair
+        if any(request.pair != pair for request in requests):
+            return tuple(self.translate_sync(request) for request in requests)
+
+        started_at = time.monotonic()
+        redactions = [self._redaction_for_request(request) for request in requests]
+        redacted_requests = [
+            TranslationRequest(
+                text=redaction.text,
+                pair=request.pair,
+                context=request.context,
+            )
+            for request, redaction in zip(requests, redactions)
+        ]
+        try:
+            data, completion = self._complete_json_with_metadata(
+                system_prompt=(
+                    f"{self.SYSTEM_PROMPT} Translate each item independently "
+                    "and keep each id unchanged."
+                ),
+                user_prompt=(
+                    f"Translate each item from {pair.source} to {pair.target}. "
+                    "Return exactly this JSON shape: "
+                    '{"translations":[{"id":"...","translated_text":"..."}]}'
+                    "\n\nItems:\n"
+                    f"{self.batch_items_json(redacted_requests)}"
+                ),
+                max_tokens=max(1024, 512 * len(requests)),
+                temperature=0.1,
+            )
+        except LLMError as exc:
+            raise TranslationError(
+                f"{self.name} failed to translate text batch: {exc}"
+            ) from exc
+
+        translations = self.translations_from_data(data)
+        share = 1.0 / max(1, len(requests))
+        results = []
+        for index, request in enumerate(requests):
+            item_id = self.batch_item_id(index)
+            raw_translated_text = translations.get(item_id, "").strip()
+            if not raw_translated_text:
+                raise TranslationError(
+                    f"{self.name} omitted translation batch item {item_id!r}."
+                )
+            redaction = redactions[index]
+            results.append(
+                TranslationResult(
+                    translated_text=self.redactor.restore(
+                        raw_translated_text,
+                        redaction.mapping,
+                    ),
+                    provider=self.name,
+                    source_text=request.text,
+                    pair=request.pair,
+                    metadata=self._metadata_for_completion(
+                        completion,
+                        redaction=redaction,
+                        request=request,
+                        started_at=started_at,
+                        batch_size=len(requests),
+                        api_call_share=share,
+                    ),
+                )
+            )
+        return tuple(results)
+
+    def _redaction_for_request(self, request: TranslationRequest):
+        return self.redactor.redact(
+            request.text,
+            names=(request.context or {}).get("redaction_names"),
+            context=request.context,
+        )
+
+    def _complete_json_with_metadata(self, **kwargs):
+        method = getattr(self.client, "complete_json_with_metadata", None)
+        if method is not None:
+            return method(**kwargs)
+        return self.client.complete_json(**kwargs), None
+
+    def _metadata_for_completion(
+        self,
+        completion,
+        *,
+        redaction,
+        request: TranslationRequest,
+        started_at: float,
+        batch_size: int,
+        api_call_share: float,
+    ) -> dict:
+        elapsed = time.monotonic() - started_at
+        usage = dict(getattr(completion, "usage", None) or {})
+        model = getattr(completion, "model", "") or getattr(
+            self.client,
+            "model",
+            "",
+        )
+        cost = getattr(completion, "cost", None)
+        if cost is None:
+            cost = usage.get("cost")
+        list_cost = getattr(completion, "list_cost", None)
+        if list_cost is None:
+            list_cost = usage.get("list_cost")
+        latency = getattr(completion, "latency_seconds", None) or elapsed
+        return {
+            "api_called": True,
+            "api_call_share": float(api_call_share),
+            "batch_size": int(batch_size),
+            "model": str(model or ""),
+            "usage": usage,
+            "cost": cost,
+            "list_cost": list_cost,
+            "allowance": usage.get("allowance"),
+            "latency_seconds": float(latency or 0.0),
+            "redactions": dict(redaction.categories),
+            "redaction_count": sum(redaction.categories.values()),
+            "redacted": bool(redaction.mapping),
+            "input_chars": len(request.text),
+        }
+
+    @classmethod
+    def translated_text_from_payload(cls, payload: dict) -> str:
+        content, finish_reason = OpenAICompatibleLLMClient.content_from_payload(
+            payload
+        )
+        data = parse_json_content(
+            content,
+            provider_name=cls.name,
+            finish_reason=finish_reason,
+        )
+        return cls.translated_text_from_data(data)
+
+    @classmethod
+    def translations_from_payload(cls, payload: dict) -> dict:
+        content, finish_reason = OpenAICompatibleLLMClient.content_from_payload(
+            payload
+        )
+        data = parse_json_content(
+            content,
+            provider_name=cls.name,
+            finish_reason=finish_reason,
+        )
+        return cls.translations_from_data(data)
+
+    @staticmethod
+    def translated_text_from_data(data: dict) -> str:
+        return str(data.get("translated_text") or "").strip()
+
+    @staticmethod
+    def translations_from_data(data: dict) -> dict:
+        translations = data.get("translations") or []
+        return {
+            str(item.get("id") or ""): str(item.get("translated_text") or "")
+            for item in translations
+            if isinstance(item, dict)
+        }
+
+    @staticmethod
+    def batch_item_id(index: int) -> str:
+        return str(index)
+
+    @classmethod
+    def batch_items_json(cls, requests: Sequence[TranslationRequest]) -> str:
+        return json.dumps(
+            [
+                {
+                    "id": cls.batch_item_id(index),
+                    "text": request.text,
+                }
+                for index, request in enumerate(requests)
+            ],
+            ensure_ascii=False,
+        )
+
+    @staticmethod
+    def _string_tuple(value) -> Tuple[str, ...]:
+        if isinstance(value, str):
+            value = (value,)
+        if not isinstance(value, (list, tuple)):
+            return ()
+        return tuple(str(item).strip() for item in value if str(item).strip())
+
+
+class OpenCodeTranslateProvider(OpenAICompatibleTranslateProvider):
+    """Convenience wrapper for the default OpenCode Go provider."""
+
+    name = "opencode"
+
+    def __init__(self, language_pairs: Iterable[LanguagePair], **kwargs):
+        kwargs.setdefault("base_url", DEFAULT_OPENCODE_BASE_URL)
+        kwargs.setdefault("model", DEFAULT_OPENCODE_MODEL)
+        kwargs.setdefault("name", "opencode")
+        super().__init__(language_pairs, **kwargs)
 
 
 class ArgosTranslateProvider:

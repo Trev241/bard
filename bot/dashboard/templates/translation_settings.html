@@ -1,99 +1,224 @@
 {% extends "base.html" %}
 {% block title %}Translation Settings{% endblock %}
 {% block content %}
-<main class="min-h-screen bg-[#0b0c0f]">
-  <section class="mx-auto max-w-screen-xl px-6 py-10 md:px-8">
-    <div class="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-      <div>
-        <p class="mb-2 text-xs font-light uppercase tracking-widest text-cyan-300/80">Configuration</p>
-        <h1 class="text-3xl font-semibold text-white">Translation Service</h1>
-      </div>
-      <div class="rounded-md border border-gray-700 bg-gray-950 px-5 py-4 text-sm text-gray-200 shadow-sm shadow-black/30">
-        {% if active_tab == "global" %}Global settings{% elif selected_guild %}{{ selected_guild.name }}{% else %}No authorized guild{% endif %}
-      </div>
-    </div>
+<style>
+  .setting-tabs {
+    display: flex;
+    gap: 1.25rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--line);
+  }
 
-    {% if status in ["saved", "mirror_saved", "guild_saved"] %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Guild settings saved.
-    </div>
-    {% elif status == "translation_saved" %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Provider routing saved.
-    </div>
-    {% elif status == "feedback_saved" %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Writing review settings saved.
-    </div>
-    {% elif status == "reset" %}
-    <div class="mb-6 rounded border border-sky-800 bg-sky-950/40 px-4 py-3 text-sm text-sky-100">
-      Translation settings reset.
-    </div>
-    {% elif status == "normalization_added" %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Normalization rule added and translation service reloaded.
-    </div>
-    {% elif status == "normalization_updated" %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Normalization rule updated and translation service reloaded.
-    </div>
-    {% elif status == "normalization_deleted" %}
-    <div class="mb-6 rounded border border-sky-800 bg-sky-950/40 px-4 py-3 text-sm text-sky-100">
-      Normalization rule deleted and translation service reloaded.
-    </div>
-    {% elif status == "batch_config_saved" %}
-    <div class="mb-6 rounded border border-emerald-800 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-100">
-      Gemini batching settings saved.
-    </div>
-    {% endif %}
+  .setting-tab {
+    padding: 0.55rem 0 0.75rem;
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.8rem;
+    font-weight: 700;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
 
-    {% if errors %}
-    <div class="mb-6 rounded border border-red-800 bg-red-950/40 px-4 py-3 text-sm text-red-100">
-      {% for error in errors %}
-      <p>{{ error }}</p>
-      {% endfor %}
+  .setting-tab:hover {
+    color: var(--text);
+  }
+
+  .setting-tab.active {
+    color: var(--terracotta);
+    border-bottom-color: var(--terracotta);
+  }
+
+  .setting-section {
+    margin-top: 1.8rem;
+    padding-top: 1.6rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .setting-section:first-of-type {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .setting-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+
+  .setting-section-head h2 {
+    margin: 0;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    font-weight: 400;
+  }
+
+  .form-label {
+    display: block;
+    margin-bottom: 0.4rem;
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 600;
+  }
+
+  .soft-box {
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-soft);
+  }
+
+  .rule-row {
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid rgba(238, 211, 184, 0.08);
+  }
+
+  .rule-row:last-child {
+    border-bottom: 0;
+  }
+
+  .rule-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 96px;
+    gap: 0.75rem;
+    align-items: center;
+    color: var(--text);
+    font-size: 0.8rem;
+  }
+
+  .rule-grid.lg {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.9fr) minmax(0, 1.2fr) 110px;
+  }
+
+  .rule-code {
+    overflow: hidden;
+    color: #edb48f;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rule-note {
+    color: var(--faint);
+  }
+
+  .rule-edit {
+    color: var(--terracotta);
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .notice {
+    margin-bottom: 1.1rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid rgba(162, 181, 147, 0.3);
+    border-left: 3px solid var(--sage);
+    border-radius: var(--radius);
+    background: rgba(162, 181, 147, 0.07);
+    color: #d3dfca;
+    font-size: 0.82rem;
+  }
+
+  .notice-error {
+    border-color: rgba(215, 143, 143, 0.3);
+    border-left-color: var(--rose);
+    background: rgba(215, 143, 143, 0.07);
+    color: #efbcbc;
+  }
+
+  @media (max-width: 900px) {
+    .rule-grid,
+    .rule-grid.lg {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+</style>
+
+<main class="page-shell">
+  <div class="page-head">
+    <div>
+      <p class="page-kicker">Translation settings</p>
+      <h1 class="page-title">Channel mirrors &amp; language engines</h1>
+      <p class="page-subtitle">
+        Choose where messages mirror, which engine handles each direction, and how writing notes are reviewed.
+      </p>
     </div>
-    {% endif %}
+    <div class="badge badge-warm">
+      {% if active_tab == "global" %}Global settings{% elif selected_guild %}{{ selected_guild.name }}{% else %}No authorized guild{% endif %}
+    </div>
+  </div>
 
-    {% set guild_query = "&guild_id=" ~ selected_guild.id if selected_guild else "" %}
-    <nav class="mb-0 flex overflow-x-auto border-b border-gray-800 text-sm font-semibold text-gray-300" aria-label="Translation settings tabs">
-      <a href="?tab=guild{{ guild_query }}" class="min-w-max rounded-t-md border border-b-0 px-5 py-3 text-center {% if active_tab == 'guild' %}border-gray-700 bg-gray-900 text-white{% else %}border-transparent text-gray-400 hover:border-gray-800 hover:bg-gray-950 hover:text-white{% endif %}">Guild Settings</a>
-      <a href="?tab=global{{ guild_query }}" class="min-w-max rounded-t-md border border-b-0 px-5 py-3 text-center {% if active_tab == 'global' %}border-gray-700 bg-gray-900 text-white{% else %}border-transparent text-gray-400 hover:border-gray-800 hover:bg-gray-950 hover:text-white{% endif %}">Global Settings</a>
-    </nav>
+  {% if status in ["saved", "mirror_saved", "guild_saved"] %}
+  <div class="notice">Guild settings saved.</div>
+  {% elif status == "translation_saved" %}
+  <div class="notice">Provider routing saved.</div>
+  {% elif status == "feedback_saved" %}
+  <div class="notice">Writing review settings saved.</div>
+  {% elif status == "reset" %}
+  <div class="notice">Translation settings reset.</div>
+  {% elif status == "normalization_added" %}
+  <div class="notice">Normalization rule added and translation service reloaded.</div>
+  {% elif status == "normalization_updated" %}
+  <div class="notice">Normalization rule updated and translation service reloaded.</div>
+  {% elif status == "normalization_deleted" %}
+  <div class="notice">Normalization rule deleted and translation service reloaded.</div>
+  {% elif status == "batch_config_saved" %}
+  <div class="notice">LLM batching settings saved.</div>
+  {% endif %}
 
-    {% if active_tab == "guild" %}
-    <div class="translation-panel rounded-t-none border-t-0 p-6 md:p-7">
-      <form method="get" class="mb-8">
-        <input type="hidden" name="tab" value="guild">
-        <label class="block">
-          <span class="mb-2 block text-sm text-gray-300">Guild</span>
-          <select name="guild_id" onchange="this.form.submit()" class="translation-select w-full">
-            {% for guild in guilds %}
-            <option value="{{ guild.id }}" {% if selected_guild and guild.id == selected_guild.id %}selected{% endif %}>{{ guild.name }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        {% if not guilds %}
-        <p class="mt-3 text-sm text-gray-400">No guilds are available for this Discord account.</p>
-        {% endif %}
-      </form>
+  {% if errors %}
+  <div class="notice notice-error">
+    {% for error in errors %}
+    <p style="margin:0.15rem 0;">{{ error }}</p>
+    {% endfor %}
+  </div>
+  {% endif %}
 
-      <form method="post" class="border-t border-gray-800 pt-8">
-        {% if selected_guild %}
-        <input type="hidden" name="guild_id" value="{{ selected_guild.id }}">
-        {% endif %}
-        <input type="hidden" name="action" value="save_guild_settings">
-        <input type="hidden" name="source_lang" value="{{ settings.source_lang }}">
-        <input type="hidden" name="mirror_lang" value="{{ settings.mirror_lang }}">
+  {% set guild_query = "&guild_id=" ~ selected_guild.id if selected_guild else "" %}
+  <nav class="setting-tabs" aria-label="Translation settings tabs">
+    <a href="?tab=guild{{ guild_query }}" class="setting-tab {% if active_tab == 'guild' %}active{% endif %}">Guild settings</a>
+    <a href="?tab=global{{ guild_query }}" class="setting-tab {% if active_tab == 'global' %}active{% endif %}">Global settings</a>
+  </nav>
 
-        <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <h2 class="text-xl font-semibold text-white">Channel Routing</h2>
-          <span class="w-max rounded border border-cyan-800 bg-cyan-950/50 px-2 py-1 text-xs font-semibold uppercase tracking-wide text-cyan-200">Guild setting</span>
+  {% if active_tab == "guild" %}
+  <div class="translation-panel" style="padding:1.35rem;">
+    <form method="get" style="margin-bottom:1.5rem;">
+      <input type="hidden" name="tab" value="guild">
+      <label class="block">
+        <span class="form-label">Guild</span>
+        <select name="guild_id" onchange="this.form.submit()" class="translation-select">
+          {% for guild in guilds %}
+          <option value="{{ guild.id }}" {% if selected_guild and guild.id == selected_guild.id %}selected{% endif %}>{{ guild.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% if not guilds %}
+      <p class="muted" style="margin-top:0.75rem;font-size:0.82rem;">No guilds are available for this Discord account.</p>
+      {% endif %}
+    </form>
+
+    <form method="post">
+      {% if selected_guild %}
+      <input type="hidden" name="guild_id" value="{{ selected_guild.id }}">
+      {% endif %}
+      <input type="hidden" name="action" value="save_guild_settings">
+      <input type="hidden" name="source_lang" value="{{ settings.source_lang }}">
+      <input type="hidden" name="mirror_lang" value="{{ settings.mirror_lang }}">
+
+      <section class="setting-section">
+        <div class="setting-section-head">
+          <h2>Channel pairing</h2>
+          <span class="badge badge-warm">Guild setting</span>
         </div>
-        <div class="mt-6 grid gap-5 md:grid-cols-2">
+        <div class="grid-2">
           <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Source channel</span>
-            <select name="source_channel_id" class="translation-select w-full">
+            <span class="form-label">Source channel</span>
+            <select name="source_channel_id" class="translation-select">
               <option value="">Choose source channel</option>
               {% for channel in channels %}
               <option value="{{ channel.id }}" {% if settings.source_channel_id == channel.id %}selected{% endif %}>#{{ channel.name }}</option>
@@ -101,8 +226,8 @@
             </select>
           </label>
           <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Mirror channel</span>
-            <select name="mirror_channel_id" class="translation-select w-full">
+            <span class="form-label">Mirror channel</span>
+            <select name="mirror_channel_id" class="translation-select">
               <option value="">Choose mirror channel</option>
               {% for channel in channels %}
               <option value="{{ channel.id }}" {% if settings.mirror_channel_id == channel.id %}selected{% endif %}>#{{ channel.name }}</option>
@@ -110,152 +235,157 @@
             </select>
           </label>
         </div>
-        <p class="mt-4 text-xs text-gray-500">{{ settings.source_lang }} -> {{ settings.mirror_lang }}</p>
+        <p class="faint" style="margin-top:0.8rem;font-size:0.75rem;">{{ settings.source_lang }} → {{ settings.mirror_lang }}</p>
+      </section>
 
-        <div class="mt-8 border-t border-gray-800 pt-8 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <h2 class="text-xl font-semibold text-white">Provider Routing</h2>
-          <span class="w-max rounded border border-cyan-800 bg-cyan-950/50 px-2 py-1 text-xs font-semibold uppercase tracking-wide text-cyan-200">Guild setting</span>
+      <section class="setting-section">
+        <div class="setting-section-head">
+          <h2>Provider routing</h2>
+          <span class="badge badge-warm">Guild setting</span>
         </div>
-        <div class="mt-6 grid gap-5 lg:grid-cols-2">
-          <div class="rounded-md border border-gray-800 bg-gray-950/70 p-4">
-            <p class="mb-3 text-sm font-medium text-gray-200">{{ settings.source_lang }} -> {{ settings.mirror_lang }}</p>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <label class="translation-radio"><input type="radio" name="source_to_mirror_provider" value="argos" class="h-4 w-4" {% if settings.provider_for(settings.source_lang, settings.mirror_lang) != "gemini" %}checked{% endif %}>Argos</label>
-              <label class="translation-radio"><input type="radio" name="source_to_mirror_provider" value="gemini" class="h-4 w-4" {% if settings.provider_for(settings.source_lang, settings.mirror_lang) == "gemini" %}checked{% endif %}>Gemini</label>
+        <div class="grid-2">
+          <div class="soft-box">
+            <p style="margin:0 0 0.7rem;color:var(--text);font-size:0.82rem;font-weight:600;">{{ settings.source_lang }} → {{ settings.mirror_lang }}</p>
+            <div style="display:grid;gap:0.6rem;">
+              <label class="translation-radio"><input type="radio" name="source_to_mirror_provider" value="opencode" class="h-4 w-4" {% if settings.provider_for(settings.source_lang, settings.mirror_lang) != "gemini" and settings.provider_for(settings.source_lang, settings.mirror_lang) != "argos" %}checked{% endif %}>OpenCode Go</label>
+              <label class="translation-radio"><input type="radio" name="source_to_mirror_provider" value="gemini" class="h-4 w-4" {% if settings.provider_for(settings.source_lang, settings.mirror_lang) == "gemini" %}checked{% endif %}>Gemini (legacy)</label>
             </div>
           </div>
-          <div class="rounded-md border border-gray-800 bg-gray-950/70 p-4">
-            <p class="mb-3 text-sm font-medium text-gray-200">{{ settings.mirror_lang }} -> {{ settings.source_lang }}</p>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <label class="translation-radio"><input type="radio" name="mirror_to_source_provider" value="argos" class="h-4 w-4" {% if settings.provider_for(settings.mirror_lang, settings.source_lang) != "gemini" %}checked{% endif %}>Argos</label>
-              <label class="translation-radio"><input type="radio" name="mirror_to_source_provider" value="gemini" class="h-4 w-4" {% if settings.provider_for(settings.mirror_lang, settings.source_lang) == "gemini" %}checked{% endif %}>Gemini</label>
+          <div class="soft-box">
+            <p style="margin:0 0 0.7rem;color:var(--text);font-size:0.82rem;font-weight:600;">{{ settings.mirror_lang }} → {{ settings.source_lang }}</p>
+            <div style="display:grid;gap:0.6rem;">
+              <label class="translation-radio"><input type="radio" name="mirror_to_source_provider" value="opencode" class="h-4 w-4" {% if settings.provider_for(settings.mirror_lang, settings.source_lang) != "gemini" and settings.provider_for(settings.mirror_lang, settings.source_lang) != "argos" %}checked{% endif %}>OpenCode Go</label>
+              <label class="translation-radio"><input type="radio" name="mirror_to_source_provider" value="gemini" class="h-4 w-4" {% if settings.provider_for(settings.mirror_lang, settings.source_lang) == "gemini" %}checked{% endif %}>Gemini (legacy)</label>
             </div>
-          </div>
-        </div>
-
-        <div class="mt-8 border-t border-gray-800 pt-8 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <h2 class="text-xl font-semibold text-white">Writing Review</h2>
-          <span class="w-max rounded border border-cyan-800 bg-cyan-950/50 px-2 py-1 text-xs font-semibold uppercase tracking-wide text-cyan-200">Guild setting</span>
-        </div>
-        <div class="mt-6 grid gap-5 md:grid-cols-[220px_1fr] md:items-start">
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Score threshold</span>
-            <input name="auto_rewrite_threshold" type="number" min="0" max="100" value="{{ settings.auto_rewrite_threshold }}" class="translation-input w-full">
-          </label>
-          <label class="flex items-center gap-3 pt-8 text-sm text-gray-200">
-            <input type="checkbox" name="auto_rewrite_enabled" value="true" class="h-4 w-4" {% if settings.auto_rewrite_enabled %}checked{% endif %}>
-            Provide LLM rewrite automatically
-          </label>
-        </div>
-        <label class="mt-5 block">
-          <span class="mb-2 block text-sm text-gray-300">Extra instructions</span>
-          <textarea name="llm_extra_instructions" rows="7" placeholder="{{ default_prompt }}" class="translation-input w-full leading-relaxed placeholder:text-gray-600">{{ settings.llm_extra_instructions }}</textarea>
-        </label>
-        <details class="mt-5 rounded-md border border-gray-800 bg-gray-950/80 p-5">
-          <summary class="cursor-pointer text-sm text-gray-200">Fixed default prompt</summary>
-          <pre class="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-gray-300">{{ default_prompt }}</pre>
-        </details>
-        <div class="mt-8 border-t border-gray-800 pt-6 flex flex-col gap-3 sm:flex-row sm:justify-end">
-          <button name="action" value="reset" class="rounded-md border border-gray-700 px-5 py-2 text-sm text-gray-100 hover:border-gray-300" type="submit">Reset guild settings</button>
-          <button class="rounded-md bg-white px-5 py-2 text-sm font-semibold text-black hover:bg-gray-200" type="submit">Save guild settings</button>
-        </div>
-      </form>
-    </div>
-
-    {% elif active_tab == "global" %}
-    <div class="translation-panel rounded-t-none border-t-0 p-6 md:p-7">
-      <form method="post">
-        <input type="hidden" name="action" value="save_batch_config">
-        <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <h2 class="text-xl font-semibold text-white">Gemini Batching</h2>
-          <span class="w-max rounded border border-amber-800 bg-amber-950/50 px-2 py-1 text-xs font-semibold uppercase tracking-wide text-amber-200">Global setting</span>
-        </div>
-        <div class="mt-5 grid gap-5 md:grid-cols-[minmax(0,220px)_minmax(0,220px)]">
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Batch window (ms)</span>
-            <input name="translation_gemini_batch_window_ms" type="number" min="0" max="10000" step="100" value="{{ batch_config.window_ms }}" class="translation-input w-full">
-          </label>
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Max batch size</span>
-            <input name="translation_gemini_batch_max_size" type="number" min="1" max="50" value="{{ batch_config.max_size }}" class="translation-input w-full">
-          </label>
-        </div>
-        <div class="mt-6 flex justify-end">
-          <button class="rounded-md bg-white px-5 py-2 text-sm font-semibold text-black hover:bg-gray-200" type="submit">Save Gemini batching</button>
-        </div>
-      </form>
-
-      <section class="mt-8 border-t border-gray-800 pt-8">
-        <div class="mb-5 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <h2 class="text-xl font-semibold text-white">Text Normalization Rules</h2>
-          <span class="w-max rounded border border-amber-800 bg-amber-950/50 px-2 py-1 text-xs font-semibold uppercase tracking-wide text-amber-200">Global setting</span>
-        </div>
-
-        <form method="post" class="grid gap-4 lg:grid-cols-[1fr_1fr_1.2fr_auto] lg:items-end">
-          <input type="hidden" name="action" value="add_normalization_rule">
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Phrase</span>
-            <input name="normalization_phrase" maxlength="80" class="translation-input w-full" placeholder="omw">
-          </label>
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Replacement</span>
-            <input name="normalization_replacement" maxlength="120" class="translation-input w-full" placeholder="on my way">
-          </label>
-          <label class="block">
-            <span class="mb-2 block text-sm text-gray-300">Note</span>
-            <input name="normalization_description" class="translation-input w-full" placeholder="Optional">
-          </label>
-          <button class="rounded-md bg-cyan-200 px-5 py-3 text-sm font-semibold text-gray-950 hover:bg-cyan-100" type="submit">Add rule</button>
-        </form>
-
-        <div class="mt-6 overflow-hidden rounded-md border border-gray-800">
-          <div class="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_96px] border-b border-gray-800 bg-gray-950 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-400 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_120px]">
-            <span>Pattern</span>
-            <span>Replacement</span>
-            <span class="hidden lg:block">Note</span>
-            <span class="text-right">Actions</span>
-          </div>
-          <div class="max-h-[34rem] divide-y divide-gray-800 overflow-y-auto bg-black/20">
-            {% for rule in normalization_rules %}
-            <div class="px-4 py-3 text-sm text-gray-300">
-              <div class="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_96px] gap-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_120px]">
-                <code class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-cyan-200" title="{{ rule.pattern }}">{{ rule.pattern }}</code>
-                <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-gray-100" title="{{ rule.replacement }}">{{ rule.replacement }}</span>
-                <span class="hidden min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-gray-400 lg:block" title="{{ rule.description }}">{{ rule.description }}</span>
-                <details class="col-span-3 lg:col-span-4">
-                  <summary class="ml-auto w-max cursor-pointer text-xs font-semibold text-cyan-200 hover:text-cyan-100">Edit</summary>
-                  <div class="mt-4 rounded-md border border-gray-800 bg-gray-950 p-4 text-left shadow-lg shadow-black/30">
-                    <form method="post" class="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-                      <input type="hidden" name="normalization_rule_index" value="{{ rule.index }}">
-                      <label class="block lg:col-span-2">
-                        <span class="mb-1 block text-xs text-gray-400">Pattern</span>
-                        <textarea name="normalization_pattern" rows="2" maxlength="240" class="translation-input w-full font-mono text-xs">{{ rule.pattern }}</textarea>
-                      </label>
-                      <label class="block">
-                        <span class="mb-1 block text-xs text-gray-400">Replacement</span>
-                        <input name="normalization_replacement" maxlength="120" value="{{ rule.replacement }}" class="translation-input w-full">
-                      </label>
-                      <label class="block">
-                        <span class="mb-1 block text-xs text-gray-400">Note</span>
-                        <input name="normalization_description" value="{{ rule.description }}" class="translation-input w-full">
-                      </label>
-                      <div class="flex flex-col gap-2 sm:flex-row sm:justify-end lg:col-span-2">
-                        <button name="action" value="delete_normalization_rule" class="rounded-md border border-red-800 px-4 py-2 text-xs font-semibold text-red-100 hover:border-red-400" type="submit">Delete</button>
-                        <button name="action" value="edit_normalization_rule" class="rounded-md bg-cyan-200 px-4 py-2 text-xs font-semibold text-gray-950 hover:bg-cyan-100" type="submit">Save</button>
-                      </div>
-                    </form>
-                  </div>
-                </details>
-              </div>
-            </div>
-            {% else %}
-            <p class="px-4 py-4 text-sm text-gray-400">No normalization rules found.</p>
-            {% endfor %}
           </div>
         </div>
       </section>
-    </div>
-    {% endif %}
-  </section>
+
+      <section class="setting-section">
+        <div class="setting-section-head">
+          <h2>Writing review</h2>
+          <span class="badge badge-warm">Guild setting</span>
+        </div>
+        <div style="display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:1rem;align-items:end;">
+          <label class="block">
+            <span class="form-label">Score threshold</span>
+            <input name="auto_rewrite_threshold" type="number" min="0" max="100" value="{{ settings.auto_rewrite_threshold }}" class="translation-input">
+          </label>
+          <label style="display:flex;align-items:center;gap:0.65rem;padding:0.8rem 0;color:var(--text);font-size:0.82rem;">
+            <input type="checkbox" name="auto_rewrite_enabled" value="true" class="h-4 w-4" {% if settings.auto_rewrite_enabled %}checked{% endif %}>
+            Provide an LLM rewrite automatically
+          </label>
+        </div>
+        <label class="block" style="margin-top:1rem;">
+          <span class="form-label">Extra instructions</span>
+          <textarea name="llm_extra_instructions" rows="6" placeholder="{{ default_prompt }}" class="translation-input leading-relaxed">{{ settings.llm_extra_instructions }}</textarea>
+        </label>
+        <details style="margin-top:1rem;padding:0.85rem 1rem;border:1px solid var(--line);border-left:2px solid var(--line-strong);border-radius:0.2rem;background:rgba(19,14,12,0.34);">
+          <summary style="cursor:pointer;color:var(--muted);font-size:0.8rem;font-weight:600;">Fixed default prompt</summary>
+          <pre style="margin:0.75rem 0 0;white-space:pre-wrap;color:var(--muted);font-size:0.72rem;line-height:1.65;">{{ default_prompt }}</pre>
+        </details>
+      </section>
+
+      <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0.7rem;margin-top:1.6rem;padding-top:1.3rem;border-top:1px solid var(--line);">
+        <button name="action" value="reset" class="btn-ghost" type="submit">Reset guild settings</button>
+        <button class="btn-primary" type="submit">Save guild settings</button>
+      </div>
+    </form>
+  </div>
+
+  {% elif active_tab == "global" %}
+  <div class="translation-panel" style="padding:1.35rem;">
+    <form method="post">
+      <input type="hidden" name="action" value="save_batch_config">
+      <div class="setting-section-head">
+        <h2>LLM batching</h2>
+        <span class="badge badge-sage">Global setting</span>
+      </div>
+      <div class="grid-2" style="max-width:36rem;">
+        <label class="block">
+          <span class="form-label">Batch window (ms)</span>
+          <input name="translation_gemini_batch_window_ms" type="number" min="0" max="10000" step="100" value="{{ batch_config.window_ms }}" class="translation-input">
+        </label>
+        <label class="block">
+          <span class="form-label">Max batch size</span>
+          <input name="translation_gemini_batch_max_size" type="number" min="1" max="50" value="{{ batch_config.max_size }}" class="translation-input">
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:1.1rem;">
+        <button class="btn-primary" type="submit">Save batching</button>
+      </div>
+    </form>
+
+    <section class="setting-section">
+      <div class="setting-section-head">
+        <h2>Text normalization rules</h2>
+        <span class="badge badge-sage">Global setting</span>
+      </div>
+
+      <form method="post" style="display:grid;grid-template-columns:1fr 1fr 1.2fr auto;gap:0.85rem;align-items:end;">
+        <input type="hidden" name="action" value="add_normalization_rule">
+        <label class="block">
+          <span class="form-label">Phrase</span>
+          <input name="normalization_phrase" maxlength="80" class="translation-input" placeholder="omw">
+        </label>
+        <label class="block">
+          <span class="form-label">Replacement</span>
+          <input name="normalization_replacement" maxlength="120" class="translation-input" placeholder="on my way">
+        </label>
+        <label class="block">
+          <span class="form-label">Note</span>
+          <input name="normalization_description" class="translation-input" placeholder="Optional">
+        </label>
+        <button class="btn-primary" type="submit">Add rule</button>
+      </form>
+
+      <div class="table-wrap" style="margin-top:1.15rem;">
+        <div class="rule-grid rule-grid-head" style="padding:0.7rem 1rem;border-bottom:1px solid var(--line);color:var(--faint);font-size:0.64rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;">
+          <span>Pattern</span>
+          <span>Replacement</span>
+          <span class="hidden lg:block">Note</span>
+          <span style="text-align:right;">Actions</span>
+        </div>
+        <div style="max-height:34rem;overflow-y:auto;">
+          {% for rule in normalization_rules %}
+          <div class="rule-row">
+            <div class="rule-grid lg">
+              <code class="rule-code" title="{{ rule.pattern }}">{{ rule.pattern }}</code>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ rule.replacement }}">{{ rule.replacement }}</span>
+              <span class="rule-note hidden lg:block" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ rule.description }}">{{ rule.description }}</span>
+              <details style="grid-column:1 / -1;">
+                <summary style="margin-left:auto;width:max-content;list-style:none;" class="rule-edit">Edit</summary>
+                <div class="soft-box" style="margin-top:0.7rem;">
+                  <form method="post" style="display:grid;grid-template-columns:1fr 1fr;gap:0.8rem;">
+                    <input type="hidden" name="normalization_rule_index" value="{{ rule.index }}">
+                    <label class="block" style="grid-column:1 / -1;">
+                      <span class="form-label">Pattern</span>
+                      <textarea name="normalization_pattern" rows="2" maxlength="240" class="translation-input" style="font-family:monospace;font-size:0.74rem;">{{ rule.pattern }}</textarea>
+                    </label>
+                    <label class="block">
+                      <span class="form-label">Replacement</span>
+                      <input name="normalization_replacement" maxlength="120" value="{{ rule.replacement }}" class="translation-input">
+                    </label>
+                    <label class="block">
+                      <span class="form-label">Note</span>
+                      <input name="normalization_description" value="{{ rule.description }}" class="translation-input">
+                    </label>
+                    <div style="display:flex;justify-content:flex-end;gap:0.6rem;grid-column:1 / -1;">
+                      <button name="action" value="delete_normalization_rule" class="btn-danger" type="submit">Delete</button>
+                      <button name="action" value="edit_normalization_rule" class="btn-primary" type="submit">Save</button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+            </div>
+          </div>
+          {% else %}
+          <p class="empty-state" style="margin:1rem;text-align:center;">No normalization rules yet.</p>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+  </div>
+  {% endif %}
 </main>
 {% endblock %}

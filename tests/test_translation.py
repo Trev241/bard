@@ -1068,6 +1068,34 @@ def test_should_ignore_allows_low_value_messages_for_passthrough(monkeypatch):
     assert not cog._should_ignore(FakeMessage(content="https://example.com"))
 
 
+def test_should_ignore_junk_messages_with_attachments_or_system_content():
+    cog = Translation(client=None, service=None, channel_pairs=[])
+
+    attachment_message = FakeMessage(content="look at this file")
+    attachment_message.attachments = [object()]
+    assert cog._should_ignore(attachment_message)
+
+    sticker_message = FakeMessage(content="nice sticker")
+    sticker_message.stickers = [object()]
+    assert cog._should_ignore(sticker_message)
+
+    embed_message = FakeMessage(content="check this out")
+    embed_message.embeds = [object()]
+    assert cog._should_ignore(embed_message)
+
+    poll_message = FakeMessage(content="vote please")
+    poll_message.poll = object()
+    assert cog._should_ignore(poll_message)
+
+    system_message = FakeMessage(content="server updated")
+    system_message.type = type("MessageType", (), {"name": "channel_pinned_message"})()
+    assert cog._should_ignore(system_message)
+
+    reply_message = FakeMessage(content="normal reply")
+    reply_message.type = type("MessageType", (), {"name": "reply"})()
+    assert not cog._should_ignore(reply_message)
+
+
 def test_passthrough_translation_result_keeps_original_content():
     message = FakeMessage(content="https://example.com")
     pair = LanguagePair("en", "fr")

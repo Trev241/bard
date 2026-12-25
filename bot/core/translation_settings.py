@@ -4,6 +4,18 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 
+DEFAULT_TRANSLATION_PROVIDER = "opencode"
+LLM_TRANSLATION_PROVIDERS = {
+    "opencode",
+    "opencode-go",
+    "llm",
+    "openai",
+    "openai-compatible",
+    "gemini",
+}
+SUPPORTED_TRANSLATION_PROVIDERS = LLM_TRANSLATION_PROVIDERS | {"argos"}
+
+
 @dataclass(frozen=True)
 class GlobalTranslationSettings:
     gemini_batch_window_ms: int
@@ -30,12 +42,17 @@ class GuildTranslationSettings:
             and self.source_lang
             and self.mirror_lang
             and self.provider_for(self.source_lang, self.mirror_lang, "")
-            in {"argos", "gemini"}
+            in SUPPORTED_TRANSLATION_PROVIDERS
             and self.provider_for(self.mirror_lang, self.source_lang, "")
-            in {"argos", "gemini"}
+            in SUPPORTED_TRANSLATION_PROVIDERS
         )
 
-    def provider_for(self, source: str, target: str, default: str = "argos") -> str:
+    def provider_for(
+        self,
+        source: str,
+        target: str,
+        default: str = DEFAULT_TRANSLATION_PROVIDER,
+    ) -> str:
         return self.providers.get(
             direction_key(source, target),
             default,

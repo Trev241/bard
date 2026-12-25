@@ -23,9 +23,12 @@ import requests
 
 from bot.cogs.music import Music
 from bot.core.logging_service import recent_logs
+from bot.core.translation_analytics import TranslationAnalytics
 from bot.core.translation_settings import (
+    DEFAULT_TRANSLATION_PROVIDER,
     GlobalTranslationSettings,
     GuildTranslationSettings,
+    SUPPORTED_TRANSLATION_PROVIDERS,
     TranslationSettingsStore,
     direction_key,
 )
@@ -171,6 +174,45 @@ def logs_dashboard():
 def logs_data():
     lines = parse_lines_arg(default=300, maximum=2000)
     return jsonify({"lines": recent_logs(max_lines=lines), "line_count": lines})
+
+
+@app.route("/dashboard/analysis")
+def analysis_dashboard():
+    guilds = authorized_dashboard_guilds()
+    selected_guild_id = selected_analysis_guild_id(guilds)
+    summary = translation_analytics().summary(guild_id=selected_guild_id)
+    return render_template(
+        "analysis.html",
+        guilds=guilds,
+        selected_guild_id=selected_guild_id,
+        summary=summary,
+        analytics_enabled=config.TRANSLATION_ANALYTICS_ENABLED,
+    )
+
+
+@app.route("/dashboard/analysis/data")
+def analysis_data():
+    guilds = authorized_dashboard_guilds()
+    selected_guild_id = selected_analysis_guild_id(guilds)
+    return jsonify(
+        translation_analytics().summary(guild_id=selected_guild_id)
+    )
+
+
+def translation_analytics():
+    return TranslationAnalytics(config.TRANSLATION_ANALYTICS_FILE)
+
+
+def selected_analysis_guild_id(guilds):
+    raw_guild_id = request.args.get("guild_id")
+    allowed_ids = {guild.id for guild in guilds}
+    try:
+        guild_id = int(raw_guild_id) if raw_guild_id else None
+    except (TypeError, ValueError):
+        guild_id = None
+    if guild_id in allowed_ids:
+        return guild_id
+    return None
 
 
 @app.route("/dashboard/translation", methods=["GET", "POST"])
@@ -376,10 +418,10 @@ def translation_settings_from_form(guild, form):
     source_lang = (form.get("source_lang") or "en").strip().casefold() or "en"
     mirror_lang = (form.get("mirror_lang") or "fr").strip().casefold() or "fr"
     source_to_mirror_provider = (
-        form.get("source_to_mirror_provider") or "argos"
+        form.get("source_to_mirror_provider") or DEFAULT_TRANSLATION_PROVIDER
     ).strip().casefold()
     mirror_to_source_provider = (
-        form.get("mirror_to_source_provider") or "argos"
+        form.get("mirror_to_source_provider") or DEFAULT_TRANSLATION_PROVIDER
     ).strip().casefold()
     threshold = (form.get("auto_rewrite_threshold") or "").strip()
     extra_instructions = (form.get("llm_extra_instructions") or "").strip()
@@ -388,8 +430,8 @@ def translation_settings_from_form(guild, form):
         ("Source to mirror translation service", source_to_mirror_provider),
         ("Mirror to source translation service", mirror_to_source_provider),
     ):
-        if provider not in {"argos", "gemini"}:
-            errors.append(f"{label} must be Argos or Gemini.")
+        if provider not in SUPPORTED_TRANSLATION_PROVIDERS:
+            errors.append(f"{label} must be OpenCode, Gemini, or Argos.")
 
     channel_ids = {str(channel.id) for channel in text_channels_for_guild(guild)}
     if source_channel_id and source_channel_id not in channel_ids:

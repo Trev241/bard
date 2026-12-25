@@ -9,7 +9,7 @@ from discord import Client
 from discord import VoiceProtocol
 
 from bot.core.models import MusicRequest, Song
-from bot.core.events import SONG_COMPLETE, SONG_START, events
+from bot.core.events import SONG_COMPLETE, SONG_SKIPPED, SONG_START, events
 from bot.core.resolver import TrackResolver
 
 logger = logging.getLogger(__name__)
@@ -158,7 +158,7 @@ class PlaybackManager:
                 ffmpeg_options["options"] += f" -ss {song.start_at}"
                 audio = await self.create_audio_source(song, ffmpeg_options)
                 self.voice_client.play(audio, after=self.after_playback)
-            except Exception:
+            except Exception as exc:
                 failed_song = self.queue.popleft()
                 events.emit(SONG_COMPLETE, song=failed_song)
                 logger.warning(
@@ -166,6 +166,7 @@ class PlaybackManager:
                     failed_song.title,
                     exc_info=True,
                 )
+                events.emit(SONG_SKIPPED, song=failed_song, error=exc)
                 continue
 
             # Emit event

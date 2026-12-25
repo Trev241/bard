@@ -9,55 +9,896 @@
   <title>{% block title %}{% endblock %}</title>
 
   <link rel="stylesheet" href="{{url_for('static',filename='dist/css/output.css')}}" />
+  <style>
+    @font-face {
+      font-family: "faculty-glyphic";
+      src: url("/static/fonts/FacultyGlyphic-Regular.ttf");
+    }
+
+    @font-face {
+      font-family: "manrope";
+      src: url("/static/fonts/Manrope-Regular.ttf");
+    }
+
+    :root {
+      --bg: #110d0b;
+      --bg-deep: #0b0806;
+      --paper: #1c1411;
+      --paper-soft: #241a15;
+      --paper-raised: #30221b;
+      --line: rgba(247, 224, 198, 0.1);
+      --line-strong: rgba(247, 224, 198, 0.21);
+      --text: #f6ebde;
+      --muted: #c4af99;
+      --faint: #988470;
+      --terracotta: #f0a074;
+      --terracotta-deep: #d9855a;
+      --honey: #e9c17c;
+      --sage: #adc09a;
+      --dusty-blue: #9bb4c2;
+      --rose: #e09a98;
+      --ink: #1b120d;
+      --radius: 0.75rem;
+      --radius-card: 1rem;
+      --rail-w: 234px;
+      --surface: #1b1411;
+      --surface-soft: rgba(255, 240, 224, 0.035);
+      --surface-raised: #2a1d17;
+      --shadow: inset 0 1px 0 rgba(255, 243, 230, 0.035), 0 18px 42px -30px rgba(0, 0, 0, 0.95);
+      --shadow-tactile: 2px 3px 0 rgba(4, 2, 1, 0.24);
+      --font-display: "faculty-glyphic", Georgia, serif;
+      --font-body: "manrope", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: var(--font-body);
+      background-color: var(--bg);
+      /* Grain is baked into one repeating background layer instead of a fixed
+         blend-mode overlay, which was expensive to composite while scrolling. */
+      background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E"),
+        radial-gradient(1000px 620px at 8% -10%, rgba(240, 160, 116, 0.16), transparent 62%),
+        radial-gradient(840px 580px at 102% 2%, rgba(233, 193, 124, 0.08), transparent 58%),
+        linear-gradient(180deg, #140f0c 0%, #100c09 55%, #0c0907 100%);
+      background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+      background-size: 140px 140px, auto, auto, auto;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection {
+      background: rgba(240, 160, 116, 0.34);
+      color: #fff;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    /* Themed scrollbars for tables, logs, nav, and any embedded overflow areas */
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: #7d5b47 rgba(238, 211, 184, 0.07);
+    }
+
+    *::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: rgba(14, 10, 8, 0.72);
+      border-radius: 999px;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background: #7d5b47;
+      border: 2px solid rgba(14, 10, 8, 0.72);
+      border-radius: 999px;
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--terracotta);
+    }
+
+    *::-webkit-scrollbar-corner {
+      background: rgba(14, 10, 8, 0.72);
+    }
+
+    .table-wrap,
+    .log-sheet,
+    .nav-links,
+    .rail-links,
+    .rule-panel {
+      scrollbar-color: #7d5b47 rgba(238, 211, 184, 0.07);
+    }
+
+    .display-font {
+      font-family: var(--font-display);
+      font-weight: 400;
+      letter-spacing: 0.01em;
+    }
+
+    /* App frame: a quiet Spotify-style rail on desktop, compact top bar on mobile */
+    .app-main {
+      min-height: 100vh;
+      margin-left: var(--rail-w);
+    }
+
+    .app-rail {
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 60;
+      width: var(--rail-w);
+      display: flex;
+      flex-direction: column;
+      gap: 1.35rem;
+      padding: 1.3rem 0.9rem 1.1rem;
+      overflow-y: auto;
+      border-right: 1px solid var(--line);
+      background:
+        radial-gradient(240px 220px at 8% 0%, rgba(240, 160, 116, 0.15), transparent 72%),
+        linear-gradient(180deg, #16110e 0%, #0d0907 100%);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.15rem 0.35rem;
+      text-decoration: none;
+      color: var(--text);
+    }
+
+    .brand img {
+      width: 2.3rem;
+      height: 2.3rem;
+      border-radius: 0.7rem;
+      object-fit: cover;
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.7);
+    }
+
+    .brand-name {
+      font-family: var(--font-display);
+      font-size: 1.4rem;
+      line-height: 1;
+    }
+
+    .brand-sub {
+      display: block;
+      margin-top: 0.2rem;
+      color: var(--faint);
+      font-size: 0.61rem;
+      letter-spacing: 0.17em;
+      text-transform: uppercase;
+    }
+
+    .brand-eq {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 0.9rem;
+      margin-left: 0.55rem;
+      opacity: 0.75;
+    }
+
+    .brand-eq i {
+      display: block;
+      width: 2px;
+      border-radius: 1px;
+      background: var(--terracotta);
+      animation: eq-bounce 1.5s ease-in-out infinite;
+    }
+
+    .brand-eq i:nth-child(1) {
+      height: 45%;
+      animation-delay: -0.2s;
+    }
+
+    .brand-eq i:nth-child(2) {
+      height: 85%;
+      animation-delay: -0.5s;
+    }
+
+    .brand-eq i:nth-child(3) {
+      height: 60%;
+      animation-delay: -0.8s;
+    }
+
+    @keyframes eq-bounce {
+      0%, 100% { transform: scaleY(0.45); }
+      50% { transform: scaleY(1); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .brand-eq i { animation: none; }
+    }
+
+    .rail-label {
+      margin: 0 0 0.45rem 0.6rem;
+      color: var(--faint);
+      font-size: 0.59rem;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+    }
+
+    .rail-links {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+    }
+
+    .rail-link {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.68rem 0.8rem;
+      border: 1px solid transparent;
+      border-radius: 0.65rem;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 600;
+      transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+    }
+
+    .rail-link svg {
+      width: 1.1rem;
+      height: 1.1rem;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .rail-link:hover {
+      color: var(--text);
+      background: rgba(255, 238, 220, 0.055);
+    }
+
+    .rail-link.active {
+      color: #ffe0c7;
+      border-color: rgba(240, 160, 116, 0.24);
+      background: linear-gradient(90deg, rgba(240, 160, 116, 0.18), rgba(240, 160, 116, 0.05));
+      box-shadow: inset 2px 0 0 var(--terracotta);
+    }
+
+    .rail-link.active svg {
+      stroke: var(--terracotta);
+    }
+
+    .rail-spacer {
+      flex: 1;
+      min-height: 1rem;
+    }
+
+    .rail-foot {
+      display: grid;
+      gap: 0.75rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--line);
+    }
+
+    .rail-user {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-width: 0;
+      padding: 0 0.35rem;
+    }
+
+    .rail-avatar {
+      width: 2rem;
+      height: 2rem;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(240, 160, 116, 0.3);
+      border-radius: 999px;
+      background: rgba(240, 160, 116, 0.15);
+      color: #ffd8be;
+      font-family: var(--font-display);
+      font-size: 0.95rem;
+      line-height: 1;
+    }
+
+    .rail-username {
+      color: var(--text);
+      font-size: 0.78rem;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rail-meta {
+      margin-top: 0.12rem;
+      color: var(--faint);
+      font-size: 0.61rem;
+      letter-spacing: 0.04em;
+    }
+
+    .rail-footnote {
+      margin: 0;
+      padding: 0 0.4rem;
+      color: var(--faint);
+      font-size: 0.68rem;
+      line-height: 1.5;
+    }
+
+    /* Compact mobile header, hidden on desktop */
+    .app-nav {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      border-bottom: 1px solid var(--line);
+      background: rgba(18, 13, 10, 0.97);
+    }
+
+    .app-nav-inner {
+      padding: 0.75rem 1rem 0.55rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem 1rem;
+    }
+
+    .nav-links {
+      order: 3;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      overflow-x: auto;
+      padding-bottom: 0.15rem;
+    }
+
+    .nav-link {
+      position: relative;
+      padding: 0.35rem 0;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.77rem;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      white-space: nowrap;
+      transition: color 0.16s ease;
+    }
+
+    .nav-link:hover {
+      color: var(--text);
+    }
+
+    .nav-link.active {
+      color: var(--terracotta);
+    }
+
+    .nav-link.active::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -0.15rem;
+      height: 2px;
+      border-radius: 999px;
+      background: var(--terracotta);
+    }
+
+    .nav-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.5rem 0.9rem;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--text);
+      text-decoration: none;
+      background: var(--surface-soft);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      transition: all 0.16s ease;
+    }
+
+    .nav-action:hover {
+      border-color: var(--terracotta);
+      color: #fff3e7;
+      background: rgba(240, 160, 116, 0.12);
+    }
+
+    .rail-action {
+      width: 100%;
+    }
+
+    /* Shared layout */
+    .page-shell {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2.6rem 1.6rem 5rem;
+    }
+
+    .page-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1.25rem;
+      margin-bottom: 1.9rem;
+    }
+
+    .page-kicker {
+      color: var(--terracotta);
+      font-size: 0.67rem;
+      font-weight: 700;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+    }
+
+    .page-kicker::before {
+      content: "";
+      display: inline-block;
+      width: 1.15rem;
+      height: 1px;
+      margin-right: 0.45rem;
+      vertical-align: middle;
+      background: currentColor;
+      opacity: 0.65;
+    }
+
+    .page-title {
+      margin: 0.45rem 0 0;
+      color: var(--text);
+      font-family: var(--font-display);
+      font-size: clamp(2.1rem, 4.2vw, 3.15rem);
+      line-height: 1.02;
+      font-weight: 400;
+      text-wrap: balance;
+    }
+
+    .page-subtitle {
+      margin-top: 0.85rem;
+      max-width: 44rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+      line-height: 1.65;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .faint {
+      color: var(--faint);
+    }
+
+    .panel,
+    .translation-panel,
+    .glass-card {
+      border: 1px solid var(--line) !important;
+      border-radius: var(--radius-card) !important;
+      background: linear-gradient(180deg, rgba(38, 28, 22, 0.96) 0%, rgba(26, 19, 15, 0.97) 100%) !important;
+      box-shadow: var(--shadow) !important;
+      padding: 1.3rem 1.35rem !important;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.95rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .panel-title {
+      color: var(--text);
+      font-family: var(--font-display);
+      font-size: 1.28rem;
+      font-weight: 400;
+      line-height: 1.15;
+    }
+
+    .panel-note {
+      margin-top: 0.3rem;
+      color: var(--faint);
+      font-size: 0.76rem;
+      line-height: 1.45;
+    }
+
+    .badge,
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      width: max-content;
+      padding: 0.25rem 0.62rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-size: 0.61rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .badge-warm {
+      border-color: rgba(240, 160, 116, 0.35);
+      color: #f3ba99;
+      background: rgba(240, 160, 116, 0.09);
+    }
+
+    .badge-sage {
+      border-color: rgba(173, 192, 154, 0.3);
+      color: #c5d5ba;
+      background: rgba(173, 192, 154, 0.08);
+    }
+
+    /* Forms and buttons */
+    .translation-input,
+    .translation-select,
+    .input,
+    .select,
+    .textarea {
+      width: 100%;
+      border: 1px solid var(--line-strong) !important;
+      border-radius: 0.65rem !important;
+      background-color: rgba(10, 7, 6, 0.58) !important;
+      color: var(--text) !important;
+      padding: 0.68rem 0.78rem !important;
+      font-family: var(--font-body);
+      font-size: 0.85rem;
+      outline: none;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .translation-input:focus,
+    .translation-select:focus,
+    .input:focus,
+    .select:focus,
+    .textarea:focus {
+      border-color: var(--terracotta) !important;
+      background-color: rgba(34, 24, 19, 0.74) !important;
+      box-shadow: 0 0 0 3px rgba(240, 160, 116, 0.11) !important;
+    }
+
+    .translation-select option,
+    .select option {
+      background: #221813;
+      color: var(--text);
+    }
+
+    .translation-radio {
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+      border: 1px solid var(--line) !important;
+      border-radius: 0.65rem !important;
+      background: var(--surface-soft) !important;
+      padding: 0.65rem 0.8rem !important;
+      color: var(--text);
+      font-size: 0.83rem;
+      cursor: pointer;
+      transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+
+    .translation-radio:hover {
+      border-color: rgba(240, 160, 116, 0.62) !important;
+      background: var(--surface-raised) !important;
+      color: #ffe3cd;
+    }
+
+    input[type="checkbox"],
+    input[type="radio"] {
+      accent-color: var(--terracotta);
+    }
+
+    .btn-primary,
+    .btn-ghost,
+    .btn-danger {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      border-radius: 999px;
+      padding: 0.68rem 1.15rem;
+      font-family: var(--font-body);
+      font-size: 0.79rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .btn-primary {
+      border: 1px solid rgba(255, 224, 198, 0.24);
+      background: linear-gradient(180deg, #f5aa80 0%, #e89365 100%);
+      color: var(--ink);
+      box-shadow: var(--shadow-tactile);
+    }
+
+    .btn-primary:hover {
+      background: #f9b48d;
+      transform: translateY(-1px);
+    }
+
+    .btn-primary:active {
+      transform: translateY(0);
+    }
+
+    .btn-ghost {
+      border: 1px solid var(--line-strong);
+      background: var(--surface-soft);
+      color: var(--text);
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--terracotta);
+      background: rgba(240, 160, 116, 0.1);
+    }
+
+    .btn-danger {
+      border: 1px solid rgba(224, 154, 152, 0.45);
+      background: rgba(224, 154, 152, 0.1);
+      color: #f0b9b7;
+    }
+
+    .btn-danger:hover {
+      border-color: var(--rose);
+      background: rgba(224, 154, 152, 0.18);
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 0.85rem;
+      background: rgba(10, 7, 6, 0.32);
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .data-table th {
+      padding: 0.72rem 0.85rem;
+      border-bottom: 1px solid var(--line);
+      color: var(--faint);
+      font-size: 0.63rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-align: left;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .data-table td {
+      padding: 0.78rem 0.85rem;
+      border-bottom: 1px solid rgba(238, 211, 184, 0.07);
+      color: var(--text);
+      font-size: 0.82rem;
+      vertical-align: middle;
+    }
+
+    .data-table tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .data-table tbody tr:hover {
+      background: rgba(240, 160, 116, 0.055);
+    }
+
+    /* Bars and empty states */
+    .bar-row {
+      margin-bottom: 0.85rem;
+    }
+
+    .bar-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .bar-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.35rem;
+      color: var(--text);
+      font-size: 0.79rem;
+    }
+
+    .bar-track {
+      height: 0.42rem;
+      overflow: hidden;
+      border-radius: 999px;
+      background: rgba(238, 211, 184, 0.1);
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--terracotta);
+    }
+
+    .bar-fill.sage {
+      background: var(--sage);
+    }
+
+    .bar-fill.honey {
+      background: var(--honey);
+    }
+
+    .bar-fill.blue {
+      background: var(--dusty-blue);
+    }
+
+    .empty-state {
+      padding: 1.25rem;
+      border: 1px dashed var(--line-strong);
+      border-radius: 0.85rem;
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-size: 0.83rem;
+      line-height: 1.6;
+      text-align: center;
+    }
+
+    /* Simple grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.1rem;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.1rem;
+    }
+
+    .section-gap {
+      margin-top: 1.15rem;
+    }
+
+    @media (max-width: 900px) {
+      .app-rail {
+        display: none;
+      }
+
+      .app-main {
+        margin-left: 0;
+      }
+
+      .app-nav {
+        display: block;
+      }
+
+      .grid-2,
+      .grid-3 {
+        grid-template-columns: 1fr;
+      }
+
+      .page-shell {
+        padding: 1.7rem 1rem 3.6rem;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+  </style>
 </head>
 
-<body class="to-[#0F0C0D] from-[#393637] bg-gradient-to-br text-gray-100">
-  <nav class="relative z-50 max-h-max border-gray-200 px-2 sm:px-4 py-2.5 bg-[#0F0C0D] shadow-lg">
-    <div class="container flex flex-wrap items-center justify-between mx-auto">
-      <a href="/" class="flex items-center">
-        <img src="{{ client_avatar }}" class="h-6 mr-3 sm:h-9 rounded-full" alt="Flowbite Logo">
-        <span class="self-center text-xl font-semibold whitespace-nowrap text-white">Bard</span>
-      </a>
-      <div class="flex md:order-2">
-        {% if g.dashboard_user %}
-        <a href="/dashboard/auth/logout"
-          class="mr-3 rounded border border-gray-700 px-3 py-2 text-xs text-gray-200 hover:border-gray-300">LOG OUT</a>
-        {% elif config and config.DASHBOARD_AUTH_ENABLED %}
-        <a href="/dashboard/auth/login"
-          class="mr-3 rounded border border-gray-700 px-3 py-2 text-xs text-gray-200 hover:border-gray-300">LOG IN</a>
-        {% endif %}
-        <button data-collapse-toggle="navbar-cta" type="button"
-          class="inline-flex items-center p-2 text-sm text-gray-500 rounded-lg md:hidden hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-gray-200 text-gray-400 hover:bg-gray-700 focus:ring-gray-600"
-          aria-controls="navbar-cta" aria-expanded="false">
-          <span class="sr-only">Open main menu</span>
-          <svg class="w-6 h-6" aria-hidden="true" fill="currentColor" viewBox="0 0 20 20"
-            xmlns="http://www.w3.org/2000/svg">
-            <path fill-rule="evenodd"
-              d="M3 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 10a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 15a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z"
-              clip-rule="evenodd"></path>
-          </svg>
-        </button>
+<body>
+  <aside class="app-rail" aria-label="Primary navigation">
+    <a href="/" class="brand">
+      <img src="{{ client_avatar }}" alt="Bard">
+      <span>
+        <span class="brand-name">Bard</span>
+        <span class="brand-sub">music room</span>
+      </span>
+      <span class="brand-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+    </a>
+
+    <div>
+      <p class="rail-label">Listen &amp; tinker</p>
+      <nav class="rail-links">
+        <a href="/" class="rail-link {% if request.path == '/' or request.path == '/index' %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10.5 12 3.5l8.5 7"></path><path d="M5.5 9.5v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-9"></path><path d="M10 19.5v-5.5h4v5.5"></path></svg>
+          Home
+        </a>
+        <a href="/dashboard" class="rail-link {% if request.path in ['/dashboard', '/dashboard/'] %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6.5l10-2V16"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="16.5" cy="16" r="2.5"></circle></svg>
+          Music
+        </a>
+        <a href="/dashboard/translation" class="rail-link {% if request.path.startswith('/dashboard/translation') %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h8"></path><path d="M8 3.5v2"></path><path d="M6 5.5c.4 3.6 2.5 6.3 5.5 7.5"></path><path d="M10 5.5c-.5 3-2.4 5.6-6 7"></path><path d="M13 19.5l3.5-9 3.5 9"></path><path d="M14.2 16.5h4.6"></path></svg>
+          Translation
+        </a>
+        <a href="/dashboard/analysis" class="rail-link {% if request.path.startswith('/dashboard/analysis') %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5h16"></path><path d="M7 16V10"></path><path d="M12 16V5.5"></path><path d="M17 16v-4"></path></svg>
+          Analysis
+        </a>
+        <a href="/dashboard/logs" class="rail-link {% if request.path.startswith('/dashboard/logs') %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7.5 8.5 11 5 14.5"></path><path d="M11 15h5"></path><rect x="3" y="4" width="18" height="16" rx="3"></rect></svg>
+          Logs
+        </a>
+      </nav>
+    </div>
+
+    <div class="rail-spacer"></div>
+
+    <div class="rail-foot">
+      {% if g.dashboard_user %}
+      <div class="rail-user">
+        <span class="rail-avatar">{{ g.dashboard_user.username[:1]|upper }}</span>
+        <span style="min-width:0;">
+          <span class="rail-username">{{ g.dashboard_user.username }}</span>
+          <span class="rail-meta" style="display:block;">listening in</span>
+        </span>
       </div>
-      <div class="items-center justify-between hidden w-full md:flex md:w-auto md:order-1" id="navbar-cta">
-        <ul
-          class="flex flex-col p-4 mt-4 border border-gray-100 rounded-lg md:flex-row md:space-x-8 md:mt-0 md:text-sm md:font-medium md:border-0 bg-[#0F0C0D] border-gray-700">
-          <li>
-            <a href="/dashboard"
-              class="block py-2 pl-3 pr-4 text-gray-300 rounded hover:bg-gray-100 md:hover:bg-transparent md:hover:text-blue-700 md:p-0 md:hover:text-white text-gray-400 hover:bg-gray-700 hover:text-white md:hover:bg-transparent border-gray-700">MUSIC</a>
-          </li>
-          <li>
-            <a href="/dashboard/logs"
-              class="block py-2 pl-3 pr-4 text-gray-300 rounded hover:bg-gray-100 md:hover:bg-transparent md:hover:text-blue-700 md:p-0 md:hover:text-white text-gray-400 hover:bg-gray-700 hover:text-white md:hover:bg-transparent border-gray-700">LOGS</a>
-          </li>
-          <li>
-            <a href="/dashboard/translation"
-              class="block py-2 pl-3 pr-4 text-gray-300 rounded hover:bg-gray-100 md:hover:bg-transparent md:hover:text-blue-700 md:p-0 md:hover:text-white text-gray-400 hover:bg-gray-700 hover:text-white md:hover:bg-transparent border-gray-700">TRANSLATION</a>
-          </li>
-        </ul>
+      <a href="/dashboard/auth/logout" class="nav-action rail-action">LOG OUT</a>
+      {% elif config and config.DASHBOARD_AUTH_ENABLED %}
+      <a href="/dashboard/auth/login" class="nav-action rail-action">LOG IN</a>
+      {% else %}
+      <p class="rail-footnote">Self-hosted, quietly yours.</p>
+      {% endif %}
+    </div>
+  </aside>
+
+  <nav class="app-nav" aria-label="Primary navigation">
+    <div class="app-nav-inner">
+      <a href="/" class="brand">
+        <img src="{{ client_avatar }}" alt="Bard">
+        <span>
+          <span class="brand-name">Bard</span>
+          <span class="brand-sub">music room</span>
+        </span>
+        <span class="brand-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+      </a>
+
+      <div class="flex items-center gap-2">
+        {% if g.dashboard_user %}
+        <span class="faint hidden text-xs sm:block">{{ g.dashboard_user.username }}</span>
+        <a href="/dashboard/auth/logout" class="nav-action">LOG OUT</a>
+        {% elif config and config.DASHBOARD_AUTH_ENABLED %}
+        <a href="/dashboard/auth/login" class="nav-action">LOG IN</a>
+        {% endif %}
+      </div>
+
+      <div class="nav-links">
+        <a href="/" class="nav-link {% if request.path == '/' or request.path == '/index' %}active{% endif %}">Home</a>
+        <a href="/dashboard" class="nav-link {% if request.path in ['/dashboard', '/dashboard/'] %}active{% endif %}">Music</a>
+        <a href="/dashboard/translation" class="nav-link {% if request.path.startswith('/dashboard/translation') %}active{% endif %}">Translation</a>
+        <a href="/dashboard/analysis" class="nav-link {% if request.path.startswith('/dashboard/analysis') %}active{% endif %}">Analysis</a>
+        <a href="/dashboard/logs" class="nav-link {% if request.path.startswith('/dashboard/logs') %}active{% endif %}">Logs</a>
       </div>
     </div>
   </nav>
-  <div id="content">{% block content %}{% endblock %}</div>
+
+  <div class="app-main">
+    <div id="content">{% block content %}{% endblock %}</div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/flowbite@2.5.2/dist/flowbite.min.js"></script>

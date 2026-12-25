@@ -26,7 +26,6 @@ class Utils(commands.Cog):
         self.github_issues = GitHubIssueClient()
 
     @commands.group(name="ping", invoke_without_command=True)
-    @trusted_only
     async def issue_ping(self, ctx, who: discord.Member, limit: int = 100):
         await self.ping(ctx.message.channel, [who], limit)
 
@@ -46,7 +45,6 @@ class Utils(commands.Cog):
         name="stop",
         aliases=["halt", "remove", "terminate", "end", "done", "finish", "over"],
     )
-    @trusted_only
     async def ping_stop(self, ctx):
         self.is_pinging = False
         self.ping_who = {}

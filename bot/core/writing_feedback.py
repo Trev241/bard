@@ -7,6 +7,18 @@ from typing import Iterable, Optional, Protocol, Tuple
 
 import requests
 
+from bot.core.llm import (
+    DEFAULT_OPENCODE_BASE_URL,
+    DEFAULT_OPENCODE_MODEL,
+    LLMConfigurationError,
+    LLMError,
+    LLMInvalidResponse,
+    LLMProviderConfig,
+    LLMRateLimitError,
+    LLMUnavailableError,
+    OpenAICompatibleLLMClient,
+)
+
 
 log = logging.getLogger(__name__)
 
@@ -307,6 +319,146 @@ class GrammalecteWritingFeedbackProvider:
             message=str(error.get("sMessage", "Writing issue detected.")),
             issue_type=str(error.get("sType", "grammar")),
             suggestions=tuple(str(item) for item in suggestions if str(item).strip()),
+        )
+
+
+class LLMWritingFeedbackProvider:
+    """LLM-backed grammar checker compatible with any OpenAI-compatible API."""
+
+    DEFAULT_SYSTEM_PROMPT = (
+        "You are a careful writing coach and grammar checker. Return only JSON. "
+        "Analyze the text in the requested language. Do not translate it to English. "
+        "Find grammar, spelling, accent, punctuation, agreement, and naturalness "
+        "issues. Preserve meaning, names, links, emojis, tone, and Discord-style "
+        "casualness. Only report real issues."
+    )
+
+    def __init__(
+        self,
+        languages: Iterable[str] = ("fr",),
+        *,
+        client: Optional[OpenAICompatibleLLMClient] = None,
+        api_key: str = "",
+        base_url: str = DEFAULT_OPENCODE_BASE_URL,
+        model: str = DEFAULT_OPENCODE_MODEL,
+        timeout_seconds: float = 15.0,
+        rate_limit_cooldown_seconds: float = 300.0,
+        session=None,
+        name: Optional[str] = None,
+    ):
+        self.languages = {language.casefold() for language in languages}
+        self.client = client or OpenAICompatibleLLMClient(
+            LLMProviderConfig(
+                name=name or "opencode",
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                timeout_seconds=timeout_seconds,
+                rate_limit_cooldown_seconds=rate_limit_cooldown_seconds,
+            ),
+            session=session,
+        )
+        self.name = name or getattr(self.client, "name", "opencode") or "opencode"
+
+    def supports(self, language: str) -> bool:
+        return language.casefold() in self.languages
+
+    def check_sync(
+        self, request: WritingFeedbackRequest
+    ) -> WritingFeedbackResult:
+        try:
+            data = self.client.complete_json(
+                system_prompt=self.DEFAULT_SYSTEM_PROMPT,
+                user_prompt=self.user_prompt(request),
+                max_tokens=1024,
+                temperature=0.1,
+            )
+        except LLMError as exc:
+            raise WritingFeedbackError(
+                f"{self.name} failed to check writing: {exc}"
+            ) from exc
+
+        return self.result_from_data(request, data)
+
+    @staticmethod
+    def user_prompt(request: WritingFeedbackRequest) -> str:
+        return (
+            f"Language: {request.language}\n"
+            f"Text to check:\n{request.text}\n\n"
+            "Check grammar, spelling, accents, punctuation, agreement, and "
+            "naturalness without changing the meaning.\n"
+            "Return exactly this JSON shape:\n"
+            '{"score": 0, "issues": [{"start": 0, "end": 0, '
+            '"message": "Brief explanation.", "issue_type": "grammar", '
+            '"suggestions": ["Correction."]}], '
+            '"recommendation": "One complete improved sentence or empty string."}\n'
+            "Rules: score is 0-100 where 100 means no issues; start and end are "
+            "zero-based character offsets into the original text; keep issue "
+            "explanations concise; suggestions should be direct replacements; "
+            "if there are no issues use score 100, an empty issues list, and an "
+            "empty recommendation."
+        )
+
+    def result_from_data(
+        self,
+        request: WritingFeedbackRequest,
+        data: dict,
+    ) -> WritingFeedbackResult:
+        issues = []
+        raw_issues = data.get("issues") or ()
+        if isinstance(raw_issues, list):
+            for raw_issue in raw_issues:
+                if not isinstance(raw_issue, dict):
+                    continue
+                message = str(raw_issue.get("message") or "").strip()
+                if not message:
+                    continue
+                start = _safe_int(raw_issue.get("start"), 0)
+                end = _safe_int(raw_issue.get("end"), start)
+                start = max(0, min(start, len(request.text)))
+                end = max(start, min(end, len(request.text)))
+                suggestions = raw_issue.get("suggestions") or ()
+                if isinstance(suggestions, str):
+                    suggestions = (suggestions,)
+                if not isinstance(suggestions, (list, tuple)):
+                    suggestions = ()
+                safe_suggestions = tuple(
+                    str(item).strip()
+                    for item in suggestions
+                    if str(item).strip()
+                )
+                issue_type = str(
+                    raw_issue.get("issue_type")
+                    or raw_issue.get("type")
+                    or "grammar"
+                ).strip().casefold()
+                issues.append(
+                    WritingFeedbackIssue(
+                        start=start,
+                        end=end,
+                        message=message,
+                        issue_type=issue_type,
+                        suggestions=safe_suggestions,
+                    )
+                )
+
+        issues_tuple = tuple(issues)
+        raw_score = data.get("score")
+        score = _safe_score(raw_score)
+        if score is None:
+            score = score_issues(request.text, issues_tuple)
+
+        recommendation = str(data.get("recommendation") or "").strip()
+        if not recommendation or recommendation == request.text.strip():
+            recommendation = build_recommendation(request.text, issues_tuple)
+
+        return WritingFeedbackResult(
+            score=score,
+            language=request.language,
+            source_text=request.text,
+            provider=self.name,
+            issues=issues_tuple,
+            recommendation=recommendation,
         )
 
 
@@ -665,6 +817,109 @@ class GeminiWritingRewriteProvider:
         return f"{cls.BASE_URL}/{model_path}:generateContent"
 
 
+class LLMWritingRewriteProvider(GeminiWritingRewriteProvider):
+    """Natural rewrite provider using the shared OpenAI-compatible LLM client."""
+
+    name = "opencode"
+
+    def __init__(
+        self,
+        *,
+        client: Optional[OpenAICompatibleLLMClient] = None,
+        api_key: str = "",
+        base_url: str = DEFAULT_OPENCODE_BASE_URL,
+        model: str = DEFAULT_OPENCODE_MODEL,
+        timeout_seconds: float = 15.0,
+        rate_limit_cooldown_seconds: float = 300.0,
+        extra_instructions: str = "",
+        session=None,
+        name: Optional[str] = None,
+    ):
+        self.extra_instructions = extra_instructions.strip()
+        self.client = client or OpenAICompatibleLLMClient(
+            LLMProviderConfig(
+                name=name or "opencode",
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                timeout_seconds=timeout_seconds,
+                rate_limit_cooldown_seconds=rate_limit_cooldown_seconds,
+            ),
+            session=session,
+        )
+        self.name = name or getattr(self.client, "name", "opencode") or "opencode"
+
+    @property
+    def available(self):
+        return bool(getattr(self.client, "available", False))
+
+    @property
+    def model(self):
+        return getattr(self.client, "model", "")
+
+    @property
+    def models(self):
+        return tuple(getattr(self.client, "models", ()))
+
+    def rewrite_sync(
+        self, request: WritingRewriteRequest
+    ) -> Optional[WritingRewriteResult]:
+        if not self.available:
+            return None
+        if getattr(self.client, "_cooldown_until", 0.0) > time.monotonic():
+            remaining = int(
+                max(1, self.client._cooldown_until - time.monotonic())
+            )
+            raise WritingRewriteUnavailable(
+                f"{self.name} rate-limit cooldown active for {remaining}s"
+            )
+
+        max_output_tokens = self.max_output_tokens_for(request)
+        try:
+            try:
+                data = self._rewrite_once(
+                    request,
+                    max_output_tokens=max_output_tokens,
+                )
+            except LLMInvalidResponse as exc:
+                if not request.include_notes or not exc.is_max_tokens:
+                    raise
+                data = self._rewrite_once(
+                    request,
+                    max_output_tokens=(
+                        self.REWRITE_WITH_NOTES_RETRY_MAX_OUTPUT_TOKENS
+                    ),
+                )
+        except LLMInvalidResponse as exc:
+            error = WritingRewriteInvalidResponse(str(exc))
+            error.finish_reason = exc.finish_reason
+            raise error from exc
+        except LLMRateLimitError as exc:
+            raise WritingRewriteUnavailable(str(exc)) from exc
+        except (LLMUnavailableError, LLMConfigurationError) as exc:
+            raise WritingRewriteUnavailable(str(exc)) from exc
+        except LLMError as exc:
+            raise WritingRewriteUnavailable(str(exc)) from exc
+
+        return self.rewrite_result_from_data(
+            data,
+            include_notes=request.include_notes,
+        )
+
+    def _rewrite_once(
+        self,
+        request: WritingRewriteRequest,
+        *,
+        max_output_tokens: int,
+    ) -> dict:
+        return self.client.complete_json(
+            system_prompt=self.system_prompt(request.extra_instructions),
+            user_prompt=self.user_prompt(request),
+            max_tokens=max_output_tokens,
+            temperature=0.2,
+        )
+
+
 def score_issues(text: str, issues: Iterable[WritingFeedbackIssue]) -> int:
     issue_list = list(issues)
     if not issue_list:
@@ -712,3 +967,20 @@ def build_recommendation(
 
 def _clamp_score(value: int) -> int:
     return max(0, min(100, int(value)))
+
+
+def _safe_int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_score(value) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    try:
+        score = int(value)
+    except (TypeError, ValueError):
+        return None
+    return _clamp_score(score)
