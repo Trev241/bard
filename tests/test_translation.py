@@ -370,6 +370,23 @@ def test_casual_english_normalizer_loads_rules_from_file(tmp_path):
     assert result.text == "on my way"
 
 
+def test_casual_english_normalizer_preserves_links_and_emails():
+    normalizer = CasualEnglishNormalizer()
+
+    result = normalizer.normalize(
+        TranslationRequest(
+            "ur using an llm https://example.com/ur/using?don't=bs "
+            "mail llm@example.com",
+            LanguagePair("en", "fr"),
+        )
+    )
+
+    assert result.text == (
+        "you are using a large language model "
+        "https://example.com/ur/using?don't=bs mail llm@example.com"
+    )
+
+
 def test_gemini_translate_provider_extracts_translated_text():
     payload = {
         "candidates": [
@@ -1094,6 +1111,18 @@ def test_should_ignore_junk_messages_with_attachments_or_system_content():
     reply_message = FakeMessage(content="normal reply")
     reply_message.type = type("MessageType", (), {"name": "reply"})()
     assert not cog._should_ignore(reply_message)
+
+
+def test_should_ignore_does_not_drop_link_preview_embeds():
+    cog = Translation(client=None, service=None, channel_pairs=[])
+
+    link_message = FakeMessage(content="https://example.com/video")
+    link_message.embeds = [type("Embed", (), {"type": "link"})()]
+    assert not cog._should_ignore(link_message)
+
+    rich_embed_message = FakeMessage(content="look at this")
+    rich_embed_message.embeds = [type("Embed", (), {"type": "rich"})()]
+    assert cog._should_ignore(rich_embed_message)
 
 
 def test_passthrough_translation_result_keeps_original_content():

@@ -30,7 +30,10 @@ FALLBACK_RULES = (
     {
         "name": "url",
         "category": "url",
-        "pattern": r"https?://[^\s<>\"']+|www\.[^\s<>\"']+",
+        "pattern": (
+            r"https?://[^\s<>\"']*[^\s<>\"'.,;:!?)\]]"
+            r"|www\.[^\s<>\"']*[^\s<>\"'.,;:!?)\]]"
+        ),
         "flags": "IGNORECASE",
     },
     {

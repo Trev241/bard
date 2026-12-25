@@ -4,7 +4,7 @@
     {
       "name": "url",
       "category": "url",
-      "pattern": "https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+",
+      "pattern": "https?://[^\\s<>\"']*[^\\s<>\"'.,;:!?)\\]]|www\\.[^\\s<>\"']*[^\\s<>\"'.,;:!?)\\]]",
       "flags": "IGNORECASE"
     },
     {

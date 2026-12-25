@@ -53,7 +53,11 @@ TRANSLATION_RATE_LIMIT_NOTICE = (
     "-# Some translations were skipped because the translation provider was "
     "rate-limited."
 )
-URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+URL_RE = re.compile(
+    r"https?://\S*[^\s.,;:!?)\]]|www\.\S*[^\s.,;:!?)\]]",
+    re.IGNORECASE,
+)
+PREVIEW_EMBED_TYPES = {"link", "article", "image", "video", "gifv"}
 CUSTOM_EMOJI_RE = re.compile(r"<a?:[A-Za-z0-9_]+:\d+>")
 MENTION_RE = re.compile(r"<[@#@&]!?&?\d+>|<[@#@&]?\d+>")
 FEEDBACK_REACTION = "📝"
@@ -881,13 +885,18 @@ class Translation(commands.Cog):
         for attribute in (
             "attachments",
             "stickers",
-            "embeds",
             "components",
             "poll",
         ):
             value = getattr(message, attribute, None)
             if value:
                 return True
+
+        embeds = getattr(message, "embeds", None)
+        if embeds and any(
+            not Translation._is_link_preview_embed(embed) for embed in embeds
+        ):
+            return True
 
         is_system = getattr(message, "is_system", None)
         if callable(is_system):
@@ -902,6 +911,12 @@ class Translation(commands.Cog):
             getattr(message_type, "name", message_type) or ""
         ).casefold()
         return type_name not in {"", "none", "default", "reply"}
+
+    @staticmethod
+    def _is_link_preview_embed(embed) -> bool:
+        embed_type = getattr(embed, "type", None)
+        type_name = str(getattr(embed_type, "value", embed_type) or "").casefold()
+        return type_name in PREVIEW_EMBED_TYPES
 
     @staticmethod
     def _is_low_value_translation_message(content: str) -> bool:

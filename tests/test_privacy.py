@@ -26,6 +26,17 @@ def test_privacy_redactor_masks_personal_info_and_restores():
     assert redactor.restore(result.text, result.mapping) == original
 
 
+def test_privacy_redactor_keeps_link_punctuation_outside_placeholder():
+    redactor = PrivacyRedactor()
+    original = "visit (https://example.com/path), then [docs](https://docs.test/start)."
+
+    result = redactor.redact(original)
+
+    assert "[[PII_1]])," in result.text
+    assert "[[PII_2]])." in result.text
+    assert redactor.restore(result.text, result.mapping) == original
+
+
 def test_privacy_redactor_uses_custom_rule_file(tmp_path):
     rules_path = tmp_path / "privacy_rules.json"
     rules_path.write_text(

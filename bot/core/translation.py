@@ -431,6 +431,17 @@ class TextNormalization:
 
 class CasualEnglishNormalizer:
     source_languages = {"en", "eng", "english"}
+    # Never rewrite text inside links, emails, Discord mentions/emoji, or
+    # existing privacy placeholders. Normalization runs before providers redact
+    # the text, so touching these tokens would corrupt the restored output.
+    _PROTECTED_TOKEN_RE = re.compile(
+        r"https?://[^\s<>]*[^\s<>.,;:!?)\]]"
+        r"|www\.[^\s<>]*[^\s<>.,;:!?)\]]"
+        r"|\b[A-Za-z0-9._%+'\u2019-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+        r"|<[^>\s]+>"
+        r"|\[\[\s*PII_\d+\s*\]\]",
+        re.IGNORECASE,
+    )
 
     _FALLBACK_RULES = (
         {
@@ -474,10 +485,7 @@ class CasualEnglishNormalizer:
         if request.pair.source.casefold() not in self.source_languages:
             return TextNormalization(request.text)
 
-        normalized_text = request.text
-        for pattern, replacement in self.replacements:
-            normalized_text = pattern.sub(replacement, normalized_text)
-
+        normalized_text = self._normalize_text(request.text)
         if normalized_text == request.text:
             return TextNormalization(request.text)
 
@@ -485,6 +493,25 @@ class CasualEnglishNormalizer:
             normalized_text,
             notes=("Normalized casual English before translation.",),
         )
+
+    def _normalize_text(self, text: str) -> str:
+        pieces = []
+        last_end = 0
+        for match in self._PROTECTED_TOKEN_RE.finditer(text):
+            pieces.append((text[last_end : match.start()], False))
+            pieces.append((match.group(0), True))
+            last_end = match.end()
+        pieces.append((text[last_end:], False))
+
+        normalized_pieces = []
+        for piece, protected in pieces:
+            if protected:
+                normalized_pieces.append(piece)
+                continue
+            for pattern, replacement in self.replacements:
+                piece = pattern.sub(replacement, piece)
+            normalized_pieces.append(piece)
+        return "".join(normalized_pieces)
 
     @classmethod
     def _load_replacements(cls, rules_path: Optional[Path]):
