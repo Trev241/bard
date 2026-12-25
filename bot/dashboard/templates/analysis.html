@@ -189,7 +189,7 @@
     </article>
     <article class="note-card">
       <p class="note-label">API calls</p>
-      <p class="note-value">{{ "{:,.2f}".format(summary.api_calls) }}</p>
+      <p class="note-value">{{ "{:,}".format(summary.api_calls) }}</p>
       <p class="note-sub">{{ "{:,}".format(summary.api_messages) }} API messages · avg batch {{ "%.2f"|format(summary.average_batch_size) }}</p>
     </article>
     <article class="note-card">
@@ -348,7 +348,7 @@
             <tr>
               <td style="font-weight:600;">{{ item.model }}</td>
               <td>{{ "{:,}".format(item.messages) }}</td>
-              <td>{{ "{:,.2f}".format(item.api_calls) }}</td>
+              <td>{{ "{:,}".format(item.api_calls) }}</td>
               <td>{{ "{:,.0f}".format(item.input_tokens) }}</td>
               <td>{{ "{:,.0f}".format(item.output_tokens) }}</td>
               <td>{{ "{:,.0f}".format(item.reasoning_tokens) }}</td>
@@ -391,7 +391,7 @@
             <tr>
               <td style="font-weight:600;">{{ item.direction }}</td>
               <td>{{ "{:,}".format(item.count) }}</td>
-              <td>{{ "{:,.2f}".format(item.api_calls) }}</td>
+              <td>{{ "{:,}".format(item.api_calls) }}</td>
               <td>{{ "{:,.0f}".format(item.total_tokens) }}</td>
               <td>${{ "%.6f"|format(item.cost) }}</td>
               <td>${{ "%.6f"|format(item.list_cost) }}</td>

@@ -266,6 +266,58 @@ def test_llm_writing_feedback_provider_parses_issues_and_suggestions():
     assert result.recommendation == "Je vais au magasin."
 
 
+def test_llm_writing_feedback_provider_parses_fluency_coaching_fields():
+    def fake_post(url, headers, json, timeout):
+        return chat_response(
+            '{"score": 58, "estimated_level": "B1", '
+            '"summary": "Clear meaning needs tighter cohesion.", '
+            '"strengths": ["Clear main idea."], '
+            '"criteria": {"grammar": 62, "vocabulary": 55, '
+            '"sentence_variety": 48, "cohesion": 52, "accuracy": 70}, '
+            '"issues": [{"start": 0, "end": 4, '
+            '"message": "Connect the clauses.", "issue_type": "cohesion", '
+            '"suggestions": ["Comme"], '
+            '"improvement_move": "Use a connector to show the relationship."}], '
+            '"recommendation": "Comme il pleuvait, je suis resté à la maison.", '
+            '"upgrade_notes": ["Adds a cause-result connector."], '
+            '"next_step": "Write two sentences with parce que and comme."}'
+        )
+
+    provider = LLMWritingFeedbackProvider(
+        ("fr",),
+        api_key="key",
+        model="deepseek-v4.1-flash",
+        session=FakeHTTPSession(fake_post),
+    )
+
+    result = provider.check_sync(
+        WritingFeedbackRequest("Il pleuvait je suis resté.", "fr", target_level="B2")
+    )
+
+    assert result.score == 58
+    assert result.estimated_level == "B1"
+    assert result.target_level == "B2"
+    assert result.summary == "Clear meaning needs tighter cohesion."
+    assert result.strengths == ("Clear main idea.",)
+    assert result.criteria["sentence_variety"] == 48
+    assert result.issues[0].issue_type == "cohesion"
+    assert result.issues[0].improvement == "Use a connector to show the relationship."
+    assert result.recommendation == "Comme il pleuvait, je suis resté à la maison."
+    assert result.rewrite_notes == ("Adds a cause-result connector.",)
+    assert result.next_step == "Write two sentences with parce que and comme."
+
+
+def test_llm_writing_feedback_prompt_targets_fluent_sentence_production():
+    prompt = LLMWritingFeedbackProvider.user_prompt(
+        WritingFeedbackRequest("Je aller au magasin.", "fr")
+    )
+
+    assert "Goal: Fluent" in prompt
+    assert "fluent, natural sentence production" in prompt
+    assert "sentence_variety" in prompt
+    assert '"improvement_move"' in prompt
+
+
 def test_llm_writing_rewrite_provider_returns_rewrite_and_notes():
     def fake_post(url, headers, json, timeout):
         return chat_response(

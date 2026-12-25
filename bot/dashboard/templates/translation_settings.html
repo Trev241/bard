@@ -263,17 +263,17 @@
 
       <section class="setting-section">
         <div class="setting-section-head">
-          <h2>Writing review</h2>
+          <h2>Sentence coaching</h2>
           <span class="badge badge-warm">Guild setting</span>
         </div>
-        <div style="display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:1rem;align-items:end;">
+        <div style="display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:1rem;align-items:end;">
           <label class="block">
-            <span class="form-label">Score threshold</span>
+            <span class="form-label">Automatic suggestion score threshold</span>
             <input name="auto_rewrite_threshold" type="number" min="0" max="100" value="{{ settings.auto_rewrite_threshold }}" class="translation-input">
           </label>
           <label style="display:flex;align-items:center;gap:0.65rem;padding:0.8rem 0;color:var(--text);font-size:0.82rem;">
             <input type="checkbox" name="auto_rewrite_enabled" value="true" class="h-4 w-4" {% if settings.auto_rewrite_enabled %}checked{% endif %}>
-            Provide an LLM rewrite automatically
+            Provide a fluent model sentence automatically in Discord
           </label>
         </div>
         <label class="block" style="margin-top:1rem;">

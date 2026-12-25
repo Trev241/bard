@@ -157,6 +157,88 @@ def test_translation_analytics_tracks_api_cost_tokens_and_redactions(tmp_path):
     assert summary["daily"]
 
 
+def test_translation_analytics_records_actual_api_requests_once(tmp_path):
+    analytics = TranslationAnalytics(tmp_path / "analytics.sqlite3")
+    shared_request = {
+        "request_key": "batch-request-1",
+        "provider": "opencode",
+        "model": "deepseek-v4.1-flash",
+        "batch_size": 2,
+        "usage": {
+            "input_tokens": 200,
+            "output_tokens": 80,
+            "total_tokens": 280,
+        },
+        "cost": 0.0004,
+        "list_cost": 0.0006,
+        "latency_seconds": 1.2,
+        "created_at": 1000.0,
+    }
+    for index, text in enumerate(("First message", "Second message")):
+        analytics.record_translation(
+            source_text=text,
+            translated_text="Message traduit",
+            source_lang="en",
+            target_lang="fr",
+            provider="opencode",
+            guild_id=111,
+            api_called=True,
+            batch_size=2,
+            model="deepseek-v4.1-flash",
+            created_at=1000.0 + index,
+            api_request=shared_request,
+        )
+
+    summary = analytics.summary()
+
+    assert summary["api_calls"] == 1
+    assert isinstance(summary["api_calls"], int)
+    assert summary["api_messages"] == 2
+    assert summary["average_batch_size"] == 2
+    assert summary["input_tokens"] == 200
+    assert summary["output_tokens"] == 80
+    assert summary["total_tokens"] == 280
+    assert abs(summary["cost"] - 0.0004) < 1e-9
+    assert summary["daily"][0]["api_calls"] == 1
+    assert summary["cost_by_model"][0]["api_calls"] == 1
+    assert summary["directions"][0]["api_calls"] == 1
+    assert summary["providers"][0]["api_calls"] == 1
+
+    with analytics._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM api_requests").fetchone()[0] == 1
+        links = connection.execute(
+            "SELECT api_request_id FROM translation_events"
+        ).fetchall()
+    assert len(links) == 2
+    assert links[0][0] is not None
+    assert links[0][0] == links[1][0]
+
+
+def test_translation_analytics_counts_separate_api_requests_as_integers(tmp_path):
+    analytics = TranslationAnalytics(tmp_path / "analytics.sqlite3")
+    for index in range(2):
+        analytics.record_translation(
+            source_text=f"Message {index}",
+            translated_text="Message traduit",
+            source_lang="en",
+            target_lang="fr",
+            provider="opencode",
+            guild_id=111,
+            api_request={
+                "request_key": f"request-{index}",
+                "batch_size": 1,
+                "usage": {"total_tokens": 10},
+                "latency_seconds": 0.5,
+            },
+        )
+
+    summary = analytics.summary()
+
+    assert summary["api_calls"] == 2
+    assert isinstance(summary["api_calls"], int)
+    assert summary["average_batch_size"] == 1
+
+
 def test_translation_analytics_uses_list_cost_when_billed_cost_is_zero(tmp_path):
     analytics = TranslationAnalytics(tmp_path / "analytics.sqlite3")
     analytics.record_translation(

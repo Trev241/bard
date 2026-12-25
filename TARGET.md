@@ -98,18 +98,36 @@ reversible `[[PII_n]]` placeholders.
 
 The translation analysis engine persists aggregate translation-flow and API cost
 metrics in SQLite: translated message counts, word frequencies, detected
-topics, emojis, redaction categories, cache hits, API calls, token usage,
-actual/list costs, allowance, latency, and per-model/per-direction breakdowns.
-The modern dashboard exposes charts and tables at `/dashboard/analysis`.
+topics, emojis, redaction categories, cache hits, actual API requests, token
+usage, actual/list costs, allowance, latency, and per-model/per-direction
+breakdowns. Actual provider requests are stored in `api_requests` and linked to
+translation events for exact integer API call counts. The modern dashboard
+exposes charts and tables at `/dashboard/analysis`.
+
+The dashboard also exposes a basic text-only mirror at `/dashboard/mirror` in
+a Discord-style chat layout for language practice, with recent paired-channel
+transcript entries and per-message on-demand feedback, sentence suggestion,
+and translation icons. Sending and incoming mirrored messages update live over
+Socket.IO without a page refresh. Messages are not scored automatically on send.
+Transcript media and links point back to the original Discord message.
+
+Writing feedback and rewrites target fluent, natural sentence production by
+default, with an optional configurable goal such as B2: production score,
+estimated level, strengths, criteria, improvement moves, a model sentence,
+concise notes, and a next practice step.
 
 Important files:
 
 - `bot/core/privacy.py`
 - `bot/core/translation.py`
 - `bot/core/translation_analytics.py`
+- `bot/core/writing_feedback.py`
+- `bot/core/dashboard_mirror.py`
 - `bot/cogs/translation.py`
 - `bot/resources/translation/privacy_rules.json`
+- `bot/dashboard/app.py`
 - `bot/dashboard/templates/analysis.html`
+- `bot/dashboard/templates/mirror.html`
 - `bot/dashboard/templates/base.html`
 
 ### Logging And Debugging

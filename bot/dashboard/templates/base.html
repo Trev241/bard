@@ -832,6 +832,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6.5l10-2V16"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="16.5" cy="16" r="2.5"></circle></svg>
           Music
         </a>
+        <a href="/dashboard/mirror" class="rail-link {% if request.path.startswith('/dashboard/mirror') %}active{% endif %}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h7"></path><path d="M13 17.5h7"></path><path d="M7 10.5 4 13.5l3 3"></path><path d="M17 10.5l3 3-3 3"></path><path d="M4 13.5h16"></path></svg>
+          Mirror
+        </a>
         <a href="/dashboard/translation" class="rail-link {% if request.path.startswith('/dashboard/translation') %}active{% endif %}">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h8"></path><path d="M8 3.5v2"></path><path d="M6 5.5c.4 3.6 2.5 6.3 5.5 7.5"></path><path d="M10 5.5c-.5 3-2.4 5.6-6 7"></path><path d="M13 19.5l3.5-9 3.5 9"></path><path d="M14.2 16.5h4.6"></path></svg>
           Translation
@@ -890,6 +894,7 @@
       <div class="nav-links">
         <a href="/" class="nav-link {% if request.path == '/' or request.path == '/index' %}active{% endif %}">Home</a>
         <a href="/dashboard" class="nav-link {% if request.path in ['/dashboard', '/dashboard/'] %}active{% endif %}">Music</a>
+        <a href="/dashboard/mirror" class="nav-link {% if request.path.startswith('/dashboard/mirror') %}active{% endif %}">Mirror</a>
         <a href="/dashboard/translation" class="nav-link {% if request.path.startswith('/dashboard/translation') %}active{% endif %}">Translation</a>
         <a href="/dashboard/analysis" class="nav-link {% if request.path.startswith('/dashboard/analysis') %}active{% endif %}">Analysis</a>
         <a href="/dashboard/logs" class="nav-link {% if request.path.startswith('/dashboard/logs') %}active{% endif %}">Logs</a>

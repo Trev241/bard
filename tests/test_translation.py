@@ -640,9 +640,9 @@ def test_format_writing_feedback_includes_score_issues_and_recommendation():
 
     formatted = cog._format_writing_feedback(message, result)
 
-    assert "**Trevis** French writing score: 32/100" in formatted
-    assert "Conjugaison incorrecte. Suggestion: vais" in formatted
-    assert "Recommended: Je vais au magasin." in formatted
+    assert "**Trevis** FR sentence production: 32/100 (A2 · goal: Fluent)" in formatted
+    assert "[grammar] Conjugaison incorrecte. Suggestion: vais" in formatted
+    assert "Suggested sentence: Je vais au magasin." in formatted
 
 
 def test_format_writing_feedback_with_notes_uses_inline_rewrite_layout():
@@ -670,7 +670,7 @@ def test_format_writing_feedback_with_notes_uses_inline_rewrite_layout():
     assert "**French rewrite**" not in formatted
     assert "**Trevis** French rewrite" not in formatted
     assert "Original:\nJe aller." in formatted
-    assert "Natural rewrite:\nJe vais." in formatted
+    assert "Suggested wording:\nJe vais." in formatted
     assert "- Use je vais to conjugate aller in the present tense." in formatted
 
 
@@ -695,7 +695,7 @@ def test_format_writing_feedback_uses_rewrite_layout_without_notes():
 
     assert "**French rewrite**" not in formatted
     assert "**Trevis** French rewrite" not in formatted
-    assert "Natural rewrite:\nSalut." in formatted
+    assert "Suggested wording:\nSalut." in formatted
 
 
 def test_format_context_message_caps_content():

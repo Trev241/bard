@@ -10,8 +10,18 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot import config
+from bot import config, socketio
 from bot.core.checks import trusted_only
+from bot.core.dashboard_mirror import (
+    MIRROR_MESSAGE_EVENT,
+    DashboardAuthor,
+    DashboardMirrorMessage,
+    DashboardSendResult,
+    fetch_channel_transcript,
+    merge_transcript_entries,
+    message_to_transcript_entry,
+    mirror_guild_room,
+)
 from bot.core.llm import OpenAICompatibleLLMClient
 from bot.core.translation import (
     ArgosTranslateProvider,
@@ -44,6 +54,7 @@ from bot.core.writing_feedback import (
     WritingFeedbackRequest,
     WritingFeedbackResult,
     WritingFeedbackService,
+    level_for_score,
 )
 
 log = logging.getLogger(__name__)
@@ -174,12 +185,12 @@ class Translation(commands.Cog):
         self.rewrite_context_menu = None
         if getattr(self.client, "tree", None) is not None:
             self.feedback_context_menu = app_commands.ContextMenu(
-                name="French Feedback",
+                name="Writing Feedback",
                 callback=self.feedback_context_menu_callback,
             )
             self.client.tree.add_command(self.feedback_context_menu)
             self.rewrite_context_menu = app_commands.ContextMenu(
-                name="French Rewrite",
+                name="Sentence Suggestion",
                 callback=self.rewrite_context_menu_callback,
             )
             self.client.tree.add_command(self.rewrite_context_menu)
@@ -525,33 +536,13 @@ class Translation(commands.Cog):
             target_channel = self.client.get_channel(target_channel_id)
             if target_channel is None:
                 target_channel = await self.client.fetch_channel(target_channel_id)
-
-            if (
-                config.TRANSLATION_SKIP_LOW_VALUE_MESSAGES
-                and self._is_low_value_translation_message(message.content)
-            ):
-                result = self._passthrough_translation_result(message, language_pair)
-                await self._send_translation_result(
-                    message,
-                    language_pair,
-                    target_channel_id,
-                    result,
-                    target_channel=target_channel,
-                )
-                return
-
-            result = await self.service.translate(
-                TranslationRequest(
-                    text=message.content,
-                    pair=language_pair,
-                    context={
-                        "guild_id": getattr(getattr(message, "guild", None), "id", None),
-                        "message_id": message.id,
-                        "channel_id": message.channel.id,
-                        "author_id": message.author.id,
-                        "redaction_names": self._privacy_names_for_message(message),
-                    },
-                )
+            result = await self._translate_content_for_mirror(
+                message.content,
+                language_pair,
+                guild_id=getattr(getattr(message, "guild", None), "id", None),
+                channel_id=getattr(getattr(message, "channel", None), "id", None),
+                author_id=getattr(getattr(message, "author", None), "id", None),
+                redaction_names=self._privacy_names_for_message(message),
             )
         except TranslationError as exc:
             if self._is_translation_rate_limited(exc):
@@ -574,17 +565,53 @@ class Translation(commands.Cog):
             target_channel=target_channel,
         )
 
+    async def _translate_content_for_mirror(
+        self,
+        content: str,
+        language_pair: LanguagePair,
+        *,
+        guild_id=None,
+        channel_id=None,
+        author_id=None,
+        redaction_names=(),
+    ) -> TranslationResult:
+        text = str(content or "").strip()
+        if (
+            config.TRANSLATION_SKIP_LOW_VALUE_MESSAGES
+            and self._is_low_value_translation_message(text)
+        ):
+            return self._passthrough_result_for_text(text, language_pair)
+        return await self.service.translate(
+            TranslationRequest(
+                text=text,
+                pair=language_pair,
+                context={
+                    "guild_id": guild_id,
+                    "channel_id": channel_id,
+                    "author_id": author_id,
+                    "redaction_names": tuple(redaction_names or ()),
+                },
+            )
+        )
+
+    @staticmethod
+    def _passthrough_result_for_text(
+        text: str,
+        language_pair: LanguagePair,
+    ) -> TranslationResult:
+        return TranslationResult(
+            translated_text=text,
+            provider="passthrough",
+            source_text=text,
+            pair=language_pair,
+        )
+
     @staticmethod
     def _passthrough_translation_result(
         message: discord.Message,
         language_pair: LanguagePair,
     ) -> TranslationResult:
-        return TranslationResult(
-            translated_text=message.content,
-            provider="passthrough",
-            source_text=message.content,
-            pair=language_pair,
-        )
+        return Translation._passthrough_result_for_text(message.content, language_pair)
 
     async def _send_rate_limit_notice(self, target_channel_id: int) -> None:
         now = time.monotonic()
@@ -623,7 +650,7 @@ class Translation(commands.Cog):
         result: TranslationResult,
         *,
         target_channel=None,
-    ) -> None:
+    ):
         try:
             if target_channel is None:
                 target_channel = self.client.get_channel(target_channel_id)
@@ -641,7 +668,7 @@ class Translation(commands.Cog):
                 target_channel_id,
                 exc_info=True,
             )
-            return
+            return None
 
         self.registry.add(
             MirroredMessage(
@@ -656,6 +683,64 @@ class Translation(commands.Cog):
             )
         )
         self._record_translation_analytics(message, language_pair, result)
+        self._broadcast_mirrored_message(
+            message,
+            mirrored_message,
+            language_pair,
+        )
+        return mirrored_message
+
+    def _broadcast_mirrored_message(
+        self,
+        source_message,
+        mirrored_message,
+        language_pair: LanguagePair,
+    ) -> None:
+        try:
+            guild_id = getattr(getattr(source_message, "guild", None), "id", None)
+            if guild_id is None:
+                return
+            pair = self._configured_pair_for_guild(guild_id)
+            if pair is None:
+                pair = self._channel_pair_for(
+                    getattr(getattr(source_message, "channel", None), "id", None)
+                )
+            if pair is not None:
+                source_channel_id = getattr(
+                    getattr(source_message, "channel", None),
+                    "id",
+                    None,
+                )
+                source_side = (
+                    "mirror"
+                    if source_channel_id == pair.mirror_channel_id
+                    else "source"
+                )
+            else:
+                source_side = "source" if language_pair.source != "" else "mirror"
+            target_side = "source" if source_side == "mirror" else "mirror"
+            entries = [
+                message_to_transcript_entry(
+                    source_message,
+                    side=source_side,
+                    language=language_pair.source,
+                )
+            ]
+            if mirrored_message is not None:
+                entries.append(
+                    message_to_transcript_entry(
+                        mirrored_message,
+                        side=target_side,
+                        language=language_pair.target,
+                    )
+                )
+            socketio.emit(
+                MIRROR_MESSAGE_EVENT,
+                {"guild_id": str(guild_id), "entries": entries},
+                room=mirror_guild_room(guild_id),
+            )
+        except Exception:
+            log.debug("Failed to broadcast live mirror message.", exc_info=True)
 
     def _record_translation_analytics(
         self,
@@ -666,13 +751,36 @@ class Translation(commands.Cog):
         if self.analytics is None:
             return
         metadata = result.metadata or {}
+        guild_id = getattr(getattr(message, "guild", None), "id", None)
+        api_request = None
+        if (
+            result.provider != "passthrough"
+            and metadata.get("api_called")
+            and not result.cache_hit
+        ):
+            request_key = metadata.get("api_request_key")
+            if request_key:
+                api_request = {
+                    "request_key": str(request_key),
+                    "provider": result.provider,
+                    "source_lang": language_pair.source,
+                    "target_lang": language_pair.target,
+                    "guild_id": guild_id,
+                    "model": metadata.get("model", ""),
+                    "batch_size": metadata.get("batch_size", 1),
+                    "usage": metadata.get("usage") or {},
+                    "cost": metadata.get("cost"),
+                    "list_cost": metadata.get("list_cost"),
+                    "allowance": metadata.get("allowance"),
+                    "latency_seconds": metadata.get("latency_seconds", 0.0),
+                }
         self.analytics.record_translation(
             source_text=getattr(message, "content", ""),
             translated_text=result.translated_text,
             source_lang=language_pair.source,
             target_lang=language_pair.target,
             provider=result.provider,
-            guild_id=getattr(getattr(message, "guild", None), "id", None),
+            guild_id=guild_id,
             channel_id=getattr(getattr(message, "channel", None), "id", None),
             was_translated=result.provider != "passthrough",
             cache_hit=result.cache_hit,
@@ -686,6 +794,7 @@ class Translation(commands.Cog):
             allowance=metadata.get("allowance"),
             latency_seconds=metadata.get("latency_seconds", 0.0),
             redaction_names=self._privacy_names_for_message(message),
+            api_request=api_request,
         )
 
     @staticmethod
@@ -824,25 +933,371 @@ class Translation(commands.Cog):
         auto: bool = False,
         force_rewrite: bool = False,
     ) -> Optional[WritingFeedbackResult]:
-        request = WritingFeedbackRequest(
-            text=message.content,
-            language=language,
-            context={
-                "guild_id": getattr(getattr(message, "guild", None), "id", None),
+        guild_id = getattr(getattr(message, "guild", None), "id", None)
+        author_id = getattr(getattr(message, "author", None), "id", None)
+        return await self.assess_text(
+            message.content,
+            language,
+            guild_id=guild_id,
+            conversation_context=await self._writing_context_for(message),
+            auto=auto,
+            force_rewrite=force_rewrite,
+            extra_context={
                 "message_id": message.id,
                 "channel_id": message.channel.id,
-                "author_id": message.author.id,
-                "conversation_context": await self._writing_context_for(message),
-                "auto_rewrite_enabled": self._auto_rewrite_enabled_for(message),
-                "auto_rewrite_threshold": self._auto_rewrite_threshold_for(message),
-                "llm_extra_instructions": self._llm_extra_instructions_for(message),
+                "author_id": author_id,
             },
+        )
+
+    async def assess_text(
+        self,
+        text: str,
+        language: str,
+        *,
+        guild_id=None,
+        conversation_context=(),
+        auto: bool = False,
+        force_rewrite: bool = False,
+        auto_rewrite_enabled: Optional[bool] = None,
+        auto_rewrite_threshold: Optional[int] = None,
+        llm_extra_instructions: Optional[str] = None,
+        extra_context=None,
+    ) -> Optional[WritingFeedbackResult]:
+        if self.writing_feedback_service is None:
+            return None
+        context = self._writing_request_context(
+            guild_id,
+            conversation_context=conversation_context,
+            auto_rewrite_enabled=auto_rewrite_enabled,
+            auto_rewrite_threshold=auto_rewrite_threshold,
+            llm_extra_instructions=llm_extra_instructions,
+            extra_context=extra_context,
+        )
+        request = WritingFeedbackRequest(
+            text=text,
+            language=language,
+            context=context,
+            target_level=config.WRITING_FEEDBACK_TARGET_LEVEL,
         )
         if auto:
             return await self.writing_feedback_service.check(request)
         return await self.writing_feedback_service.assess(
             request,
             force_rewrite=force_rewrite,
+        )
+
+    async def suggest_text(
+        self,
+        text: str,
+        language: str,
+        *,
+        guild_id=None,
+        conversation_context=(),
+        extra_context=None,
+    ) -> Optional[WritingFeedbackResult]:
+        if self.writing_feedback_service is None:
+            return None
+        context = self._writing_request_context(
+            guild_id,
+            conversation_context=conversation_context,
+            extra_context=extra_context,
+        )
+        request = WritingFeedbackRequest(
+            text=text,
+            language=language,
+            context=context,
+            target_level=config.WRITING_FEEDBACK_TARGET_LEVEL,
+        )
+        return await self.writing_feedback_service.suggest(request)
+
+    def _writing_request_context(
+        self,
+        guild_id,
+        *,
+        conversation_context=(),
+        auto_rewrite_enabled=None,
+        auto_rewrite_threshold=None,
+        llm_extra_instructions=None,
+        extra_context=None,
+    ) -> dict:
+        settings = (
+            self.guild_settings.get(int(guild_id))
+            if guild_id not in (None, "")
+            else None
+        )
+        if auto_rewrite_enabled is None:
+            auto_rewrite_enabled = (
+                settings.auto_rewrite_enabled if settings is not None else True
+            )
+        if auto_rewrite_threshold is None:
+            auto_rewrite_threshold = (
+                settings.auto_rewrite_threshold if settings is not None else None
+            )
+        if llm_extra_instructions is None:
+            llm_extra_instructions = (
+                settings.llm_extra_instructions if settings is not None else ""
+            )
+        context = dict(extra_context or {})
+        context.update(
+            {
+                "guild_id": guild_id,
+                "conversation_context": tuple(conversation_context or ()),
+                "auto_rewrite_enabled": bool(auto_rewrite_enabled),
+                "auto_rewrite_threshold": auto_rewrite_threshold,
+                "llm_extra_instructions": str(llm_extra_instructions or ""),
+                "target_level": config.WRITING_FEEDBACK_TARGET_LEVEL,
+            }
+        )
+        return context
+
+    async def send_dashboard_message(
+        self,
+        guild_id,
+        side: str,
+        text: str,
+        author_name: str,
+        avatar_url: Optional[str] = None,
+    ) -> DashboardSendResult:
+        if self.service is None:
+            raise TranslationError("Translation service is not available.")
+        pair = self._configured_pair_for_guild(guild_id)
+        if pair is None:
+            raise ValueError("No configured translation mirror exists for this guild.")
+        side = str(side or "mirror").strip().casefold()
+        if side == "source":
+            origin_channel_id = pair.source_channel_id
+        elif side == "mirror":
+            origin_channel_id = pair.mirror_channel_id
+        else:
+            raise ValueError("Mirror side must be source or mirror.")
+        target_channel_id = pair.target_channel_id_for(origin_channel_id)
+        language_pair = pair.direction_for(origin_channel_id)
+        if target_channel_id is None or language_pair is None:
+            raise ValueError("Channel pair is incomplete.")
+        content = str(text or "").strip()
+        if not content:
+            raise ValueError("Message text is required.")
+        if len(content) > config.TRANSLATION_MAX_MESSAGE_LENGTH:
+            raise ValueError(
+                "Message text must be "
+                f"{config.TRANSLATION_MAX_MESSAGE_LENGTH} characters or fewer."
+            )
+
+        origin_channel = await self._resolve_text_channel(origin_channel_id)
+        target_channel = await self._resolve_text_channel(target_channel_id)
+        author = DashboardAuthor(author_name, avatar_url=avatar_url)
+        result = await self._translate_content_for_mirror(
+            content,
+            language_pair,
+            guild_id=guild_id,
+            channel_id=origin_channel_id,
+            redaction_names=(author.display_name,),
+        )
+        origin_message = await self._send_dashboard_origin_message(
+            origin_channel,
+            content,
+            author,
+        )
+        guild = getattr(origin_channel, "guild", None)
+        if guild is None and hasattr(self.client, "get_guild"):
+            guild = self.client.get_guild(int(guild_id))
+        synthetic = DashboardMirrorMessage(
+            id=getattr(origin_message, "id", 0),
+            content=content,
+            author=author,
+            channel=origin_channel,
+            guild=guild,
+            jump_url=getattr(origin_message, "jump_url", None),
+        )
+        mirrored_message = await self._send_translation_result(
+            synthetic,
+            language_pair,
+            target_channel_id,
+            result,
+            target_channel=target_channel,
+        )
+        return DashboardSendResult(
+            translation=result,
+            origin_message=origin_message,
+            mirrored_message=mirrored_message,
+        )
+
+    async def assess_dashboard_draft(
+        self,
+        guild_id,
+        side: str,
+        text: str,
+    ) -> Optional[WritingFeedbackResult]:
+        pair = self._configured_pair_for_guild(guild_id)
+        if pair is None:
+            raise ValueError("No configured translation mirror exists for this guild.")
+        language = pair.mirror_lang if side == "mirror" else pair.source_lang
+        return await self.assess_text(
+            text,
+            language,
+            guild_id=guild_id,
+            auto=False,
+            force_rewrite=False,
+        )
+
+    async def suggest_dashboard_message(
+        self,
+        guild_id,
+        side: str,
+        text: str,
+    ) -> Optional[WritingFeedbackResult]:
+        pair = self._configured_pair_for_guild(guild_id)
+        if pair is None:
+            raise ValueError("No configured translation mirror exists for this guild.")
+        language = pair.mirror_lang if side == "mirror" else pair.source_lang
+        return await self.suggest_text(text, language, guild_id=guild_id)
+
+    async def translate_dashboard_message(
+        self,
+        guild_id,
+        side: str,
+        text: str,
+    ) -> TranslationResult:
+        if self.service is None:
+            raise TranslationError("Translation service is not available.")
+        pair = self._configured_pair_for_guild(guild_id)
+        if pair is None:
+            raise ValueError("No configured translation mirror exists for this guild.")
+        side = str(side or "mirror").strip().casefold()
+        origin_channel_id = (
+            pair.source_channel_id if side == "source" else pair.mirror_channel_id
+        )
+        language_pair = pair.direction_for(origin_channel_id)
+        if language_pair is None:
+            raise ValueError("Channel pair is incomplete.")
+        content = str(text or "").strip()
+        if not content:
+            raise ValueError("Message text is required.")
+        result = await self._translate_content_for_mirror(
+            content,
+            language_pair,
+            guild_id=guild_id,
+            channel_id=origin_channel_id,
+        )
+        if self.analytics is not None and result.provider != "passthrough":
+            origin_channel = await self._resolve_text_channel(
+                origin_channel_id,
+                required=False,
+            )
+            guild = getattr(origin_channel, "guild", None)
+            if guild is None:
+                guild = type(
+                    "Guild",
+                    (),
+                    {"id": guild_id, "name": ""},
+                )()
+            if origin_channel is None:
+                origin_channel = type(
+                    "Channel",
+                    (),
+                    {"id": origin_channel_id},
+                )()
+            synthetic = DashboardMirrorMessage(
+                id=0,
+                content=content,
+                author=DashboardAuthor("Dashboard"),
+                channel=origin_channel,
+                guild=guild,
+            )
+            self._record_translation_analytics(synthetic, language_pair, result)
+        return result
+
+    async def recent_dashboard_transcript(self, guild_id, *, limit: int = 25):
+        pair = self._configured_pair_for_guild(guild_id)
+        if pair is None:
+            return []
+        source_channel = await self._resolve_text_channel(
+            pair.source_channel_id,
+            required=False,
+        )
+        mirror_channel = await self._resolve_text_channel(
+            pair.mirror_channel_id,
+            required=False,
+        )
+        entries = await fetch_channel_transcript(
+            source_channel,
+            side="source",
+            language=pair.source_lang,
+            limit=limit,
+        )
+        entries.extend(
+            await fetch_channel_transcript(
+                mirror_channel,
+                side="mirror",
+                language=pair.mirror_lang,
+                limit=limit,
+            )
+        )
+        return merge_transcript_entries(entries)
+
+    def _configured_pair_for_guild(self, guild_id) -> Optional[TranslationChannelPair]:
+        try:
+            guild_key = int(guild_id)
+        except (TypeError, ValueError):
+            return None
+        for pair in self.channel_pairs:
+            if pair.guild_id == guild_key:
+                return pair
+        return None
+
+    async def _resolve_text_channel(self, channel_id, *, required: bool = True):
+        channel = None
+        if self.client is not None:
+            channel = self.client.get_channel(channel_id)
+            if channel is None:
+                try:
+                    channel = await self.client.fetch_channel(channel_id)
+                except discord.DiscordException:
+                    log.warning(
+                        "Failed to resolve mirror channel %s.",
+                        channel_id,
+                        exc_info=True,
+                    )
+                    channel = None
+        if channel is None and required:
+            raise TranslationError(f"Mirror channel {channel_id} is unavailable.")
+        return channel
+
+    async def _send_dashboard_origin_message(
+        self,
+        channel,
+        content: str,
+        author: DashboardAuthor,
+    ):
+        username = " ".join(str(author.display_name).split())[:80] or "Dashboard user"
+        avatar_url = getattr(
+            getattr(author, "display_avatar", None),
+            "url",
+            None,
+        )
+        if config.TRANSLATION_USE_WEBHOOKS:
+            try:
+                webhook = await self._webhook_for_channel(channel)
+                if webhook is not None:
+                    return await webhook.send(
+                        content,
+                        username=username,
+                        avatar_url=avatar_url,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                        wait=True,
+                    )
+            except (discord.DiscordException, AttributeError):
+                self._webhook_unavailable_channel_ids.add(channel.id)
+                log.warning(
+                    "Failed to post dashboard message through webhook in channel %s; "
+                    "falling back to bot message.",
+                    channel.id,
+                    exc_info=True,
+                )
+        prefix = f"**{discord.utils.escape_markdown(author.display_name)}** (dashboard)\n"
+        return await channel.send(
+            f"{prefix}{content}",
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     def _feedback_language_for(self, message: discord.Message) -> Optional[str]:
@@ -1274,16 +1729,34 @@ class Translation(commands.Cog):
             return self._format_writing_rewrite(message, result)
 
         author = discord.utils.escape_markdown(message.author.display_name)
-        lines = [f"**{author}** French writing score: {result.score}/100"]
+        target = result.target_level or config.WRITING_FEEDBACK_TARGET_LEVEL
+        level = result.estimated_level or level_for_score(result.score)
+        language = (result.language or "").upper()
+        lines = [
+            f"**{author}** {language} sentence production: "
+            f"{result.score}/100 ({level} · goal: {target})"
+        ]
+        if result.summary:
+            lines.append(result.summary)
+        if result.strengths:
+            lines.append("Strengths: " + "; ".join(result.strengths[:2]))
 
         for issue in result.issues[: config.WRITING_FEEDBACK_MAX_ISSUES]:
             suggestion = ""
             if issue.suggestions:
                 suggestion = f" Suggestion: {issue.suggestions[0]}"
-            lines.append(f"- {issue.message}{suggestion}")
+            move = f" Improvement: {issue.improvement}" if issue.improvement else ""
+            lines.append(
+                f"- [{issue.issue_type}] {issue.message}{suggestion}{move}"
+            )
 
         if result.recommendation:
-            lines.append(f"Recommended: {result.recommendation}")
+            lines.append(f"Suggested sentence: {result.recommendation}")
+        if result.rewrite_notes:
+            lines.append("Upgrade moves:")
+            lines.extend(f"- {note}" for note in result.rewrite_notes)
+        if result.next_step:
+            lines.append(f"Next step: {result.next_step}")
 
         body = "\n".join(lines)
         if len(body) <= 2000:
@@ -1296,17 +1769,26 @@ class Translation(commands.Cog):
         message: discord.Message,
         result: WritingFeedbackResult,
     ) -> str:
+        target = result.target_level or config.WRITING_FEEDBACK_TARGET_LEVEL
+        level = result.estimated_level or level_for_score(result.score)
+        language = (result.language or "").upper()
         lines = [
+            f"**{discord.utils.escape_markdown(message.author.display_name)}** "
+            f"{language} sentence suggestion: {result.score}/100 "
+            f"({level} · goal: {target})",
+            "",
             "Original:",
             result.source_text.strip(),
             "",
-            "Natural rewrite:",
+            "Suggested wording:",
             result.recommendation.strip() if result.recommendation else "",
         ]
 
         if result.rewrite_notes:
-            lines.extend(["", "Notes:"])
+            lines.extend(["", "Upgrade moves:"])
             lines.extend(f"- {note}" for note in result.rewrite_notes)
+        if result.next_step:
+            lines.extend(["", f"Next step: {result.next_step}"])
 
         body = "\n".join(line for line in lines if line is not None)
         if len(body) <= 2000:
@@ -1487,6 +1969,7 @@ def build_writing_feedback_service() -> Optional[WritingFeedbackService]:
         rewrite_provider=rewrite_provider,
         score_threshold=config.WRITING_FEEDBACK_SCORE_THRESHOLD,
         recommend_threshold=config.WRITING_FEEDBACK_RECOMMEND_THRESHOLD,
+        target_level=config.WRITING_FEEDBACK_TARGET_LEVEL,
     )
 
 

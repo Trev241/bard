@@ -1,3 +1,4 @@
+import datetime
 import json
 import logging
 import hmac
@@ -20,9 +21,16 @@ from flask import (
 )
 from threading import Timer
 import requests
+from flask_socketio import join_room
 
 from bot.cogs.music import Music
+from bot.core.dashboard_mirror import (
+    MIRROR_JOIN_EVENT,
+    build_transcript_entry,
+    mirror_guild_room,
+)
 from bot.core.logging_service import recent_logs
+from bot.core.translation import TranslationError
 from bot.core.translation_analytics import TranslationAnalytics
 from bot.core.translation_settings import (
     DEFAULT_TRANSLATION_PROVIDER,
@@ -32,7 +40,10 @@ from bot.core.translation_settings import (
     TranslationSettingsStore,
     direction_key,
 )
-from bot.core.writing_feedback import GeminiWritingRewriteProvider
+from bot.core.writing_feedback import (
+    GeminiWritingRewriteProvider,
+    WritingFeedbackError,
+)
 
 logger = logging.getLogger(__name__)
 DISCORD_API_BASE_URL = "https://discord.com/api/v10"
@@ -213,6 +224,310 @@ def selected_analysis_guild_id(guilds):
     if guild_id in allowed_ids:
         return guild_id
     return None
+
+
+@app.route("/dashboard/mirror", methods=["GET", "POST"])
+def mirror_dashboard():
+    guilds = authorized_dashboard_guilds()
+    selected_guild_id = selected_dashboard_guild_id(
+        guilds,
+        request.form if request.method == "POST" else None,
+    )
+    selected_guild = guild_by_id(selected_guild_id)
+    settings = current_translation_dashboard_settings(selected_guild)
+    configured = bool(selected_guild is not None and settings.configured)
+    side = str(
+        request.form.get("side") or request.args.get("side") or "mirror"
+    ).strip().casefold()
+    if side not in {"source", "mirror"}:
+        side = "mirror"
+    draft = request.form.get("text", "") if request.method == "POST" else ""
+    action = request.form.get("action", "") if request.method == "POST" else ""
+    errors = []
+    status = None
+    transcript = []
+    translation_cog = client.get_cog("Translation")
+
+    if selected_guild is None:
+        if request.method == "POST":
+            errors.append("Choose a guild before using the mirror.")
+    elif not configured:
+        errors.append(
+            "Configure source and mirror channels, languages, and providers before using the mirror."
+        )
+
+    if request.method == "POST" and not errors:
+        if translation_cog is None:
+            errors.append("The translation mirror is not loaded yet.")
+        elif action == "send":
+            if not draft.strip():
+                errors.append("Write a sentence before mirroring it.")
+            else:
+                user = getattr(g, "dashboard_user", None) or {}
+                author_name = user.get("username") or "Dashboard user"
+                avatar_url = dashboard_avatar_url(user)
+                try:
+                    run_bot_coroutine(
+                        translation_cog.send_dashboard_message(
+                            selected_guild.id,
+                            side,
+                            draft,
+                            author_name,
+                            avatar_url=avatar_url,
+                        )
+                    )
+                    status = "sent"
+                    draft = ""
+                except (TranslationError, ValueError) as exc:
+                    errors.append(str(exc))
+                except Exception:
+                    logger.warning(
+                        "Failed to mirror dashboard message.",
+                        exc_info=True,
+                    )
+                    errors.append("Could not mirror that message right now.")
+
+    if (
+        selected_guild is not None
+        and configured
+        and translation_cog is not None
+    ):
+        try:
+            transcript = run_bot_coroutine(
+                translation_cog.recent_dashboard_transcript(
+                    selected_guild.id,
+                    limit=30,
+                )
+            )
+        except Exception:
+            logger.warning(
+                "Failed to load dashboard mirror transcript.",
+                exc_info=True,
+            )
+
+    return render_template(
+        "mirror.html",
+        guilds=guilds,
+        selected_guild=selected_guild,
+        settings=settings,
+        configured=configured,
+        side=side,
+        draft=draft,
+        transcript=transcript,
+        status=status,
+        errors=errors,
+        target_level=config.WRITING_FEEDBACK_TARGET_LEVEL,
+        source_channel_name=channel_name_for_id(
+            selected_guild,
+            settings.source_channel_id,
+        ),
+        mirror_channel_name=channel_name_for_id(
+            selected_guild,
+            settings.mirror_channel_id,
+        ),
+        feedback_enabled=bool(
+            config.WRITING_FEEDBACK_ENABLED and translation_cog is not None
+        ),
+    )
+
+
+@app.route("/dashboard/mirror/send", methods=["POST"])
+def mirror_send_message():
+    payload = request.get_json(silent=True) or request.form
+    guilds = authorized_dashboard_guilds()
+    allowed_ids = {guild.id for guild in guilds}
+    try:
+        guild_id = int(payload.get("guild_id"))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Invalid guild."), 400
+    if guild_id not in allowed_ids:
+        return jsonify(ok=False, error="Guild is not authorized."), 403
+    side = str(payload.get("side") or "mirror").strip().casefold()
+    if side not in {"source", "mirror"}:
+        side = "mirror"
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        return jsonify(ok=False, error="Write a sentence before sending."), 400
+    translation_cog = client.get_cog("Translation")
+    if translation_cog is None:
+        return jsonify(ok=False, error="The mirror is not loaded yet."), 503
+    user = getattr(g, "dashboard_user", None) or {}
+    author_name = user.get("username") or "Dashboard user"
+    avatar_url = dashboard_avatar_url(user)
+    try:
+        result = run_bot_coroutine(
+            translation_cog.send_dashboard_message(
+                guild_id,
+                side,
+                text,
+                author_name,
+                avatar_url=avatar_url,
+            )
+        )
+    except (TranslationError, ValueError) as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        logger.warning("Failed to mirror dashboard message.", exc_info=True)
+        return jsonify(ok=False, error="Could not mirror that message right now."), 500
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    timestamp = now.timestamp()
+    time_label = now.strftime("%b %d, %H:%M")
+    target_side = "source" if side == "mirror" else "mirror"
+    pair = result.translation.pair
+    entries = [
+        build_transcript_entry(
+            message_id=getattr(result.origin_message, "id", ""),
+            side=side,
+            language=pair.source,
+            author=author_name,
+            content=text,
+            discord_url=getattr(result.origin_message, "jump_url", None),
+            timestamp=timestamp,
+            time_label=time_label,
+        )
+    ]
+    if result.mirrored_message is not None:
+        entries.append(
+            build_transcript_entry(
+                message_id=getattr(result.mirrored_message, "id", ""),
+                side=target_side,
+                language=pair.target,
+                author=author_name,
+                content=result.translation.translated_text,
+                discord_url=getattr(result.mirrored_message, "jump_url", None),
+                timestamp=timestamp + 0.001,
+                time_label=time_label,
+            )
+        )
+    return jsonify(
+        ok=True,
+        status="sent",
+        side=side,
+        entries=entries,
+    )
+
+
+@app.route("/dashboard/mirror/action", methods=["POST"])
+def mirror_message_action():
+    payload = request.get_json(silent=True) or request.form
+    action = str(payload.get("action") or "").strip().casefold()
+    if action not in {"feedback", "suggestion", "translation"}:
+        return jsonify(ok=False, error="Unknown mirror action."), 400
+    guilds = authorized_dashboard_guilds()
+    allowed_ids = {guild.id for guild in guilds}
+    try:
+        guild_id = int(payload.get("guild_id"))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Invalid guild."), 400
+    if guild_id not in allowed_ids:
+        return jsonify(ok=False, error="Guild is not authorized."), 403
+    side = str(payload.get("side") or "mirror").strip().casefold()
+    if side not in {"source", "mirror"}:
+        side = "mirror"
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        return jsonify(ok=False, error="Message text is required."), 400
+    translation_cog = client.get_cog("Translation")
+    if translation_cog is None:
+        return jsonify(ok=False, error="The mirror is not loaded yet."), 503
+    try:
+        if action == "feedback":
+            if not config.WRITING_FEEDBACK_ENABLED:
+                return jsonify(ok=False, error="Writing feedback is disabled."), 400
+            result = run_bot_coroutine(
+                translation_cog.assess_dashboard_draft(guild_id, side, text)
+            )
+            if result is None:
+                return jsonify(ok=False, error="Writing feedback is not enabled."), 503
+            return jsonify(
+                ok=True,
+                action=action,
+                feedback=serialize_feedback_result(result),
+            )
+        if action == "suggestion":
+            if not config.WRITING_FEEDBACK_ENABLED:
+                return jsonify(ok=False, error="Sentence suggestions are disabled."), 400
+            result = run_bot_coroutine(
+                translation_cog.suggest_dashboard_message(guild_id, side, text)
+            )
+            if result is None or not result.recommendation:
+                return jsonify(
+                    ok=False,
+                    error="No sentence suggestion is available right now.",
+                ), 503
+            return jsonify(
+                ok=True,
+                action=action,
+                suggestion={
+                    "original": result.source_text,
+                    "text": result.recommendation,
+                    "notes": list(result.rewrite_notes),
+                    "target_level": result.target_level,
+                    "provider": result.provider,
+                },
+            )
+        result = run_bot_coroutine(
+            translation_cog.translate_dashboard_message(guild_id, side, text)
+        )
+        return jsonify(
+            ok=True,
+            action=action,
+            translation={
+                "text": result.translated_text,
+                "source": result.pair.source,
+                "target": result.pair.target,
+                "provider": result.provider,
+                "cache_hit": result.cache_hit,
+            },
+        )
+    except (WritingFeedbackError, TranslationError, ValueError) as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        logger.warning("Dashboard mirror action failed.", exc_info=True)
+        return jsonify(ok=False, error="That action failed. Try again shortly."), 500
+
+
+def serialize_feedback_result(result):
+    return {
+        "score": result.score,
+        "estimated_level": result.estimated_level,
+        "target_level": result.target_level,
+        "summary": result.summary,
+        "strengths": list(result.strengths),
+        "criteria": dict(result.criteria),
+        "issues": [
+            {
+                "issue_type": issue.issue_type,
+                "message": issue.message,
+                "suggestions": list(issue.suggestions),
+                "improvement": issue.improvement,
+            }
+            for issue in result.issues
+        ],
+        "recommendation": result.recommendation,
+        "notes": list(result.rewrite_notes),
+        "next_step": result.next_step,
+    }
+
+
+def channel_name_for_id(guild, channel_id):
+    if not channel_id:
+        return "channel"
+    channel = None
+    if guild is not None:
+        get_channel = getattr(guild, "get_channel", None)
+        if callable(get_channel):
+            channel = get_channel(int(channel_id))
+        if channel is None:
+            for candidate in getattr(guild, "text_channels", ()) or ():
+                if getattr(candidate, "id", None) == int(channel_id):
+                    channel = candidate
+                    break
+    if channel is None and hasattr(client, "get_channel"):
+        channel = client.get_channel(int(channel_id))
+    name = getattr(channel, "name", None)
+    return str(name) if name else str(channel_id)
 
 
 @app.route("/dashboard/translation", methods=["GET", "POST"])
@@ -677,6 +992,24 @@ def authorized_dashboard_guilds():
     )
 
 
+@socketio.on(MIRROR_JOIN_EVENT)
+def handle_mirror_join(payload=None):
+    data = payload if isinstance(payload, dict) else {}
+    try:
+        guild_id = int(data.get("guild_id"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Invalid guild."}
+    try:
+        allowed_ids = {int(guild.id) for guild in authorized_dashboard_guilds()}
+    except Exception:
+        logger.warning("Failed to authorize mirror socket room.", exc_info=True)
+        return {"ok": False, "error": "Could not authorize mirror room."}
+    if guild_id not in allowed_ids:
+        return {"ok": False, "error": "Guild is not authorized."}
+    join_room(mirror_guild_room(guild_id))
+    return {"ok": True, "guild_id": guild_id}
+
+
 def selected_dashboard_guild_id(guilds, form=None):
     source = form if form is not None else request.args
     raw_guild_id = source.get("guild_id") if source is not None else None
@@ -733,6 +1066,29 @@ def log_translation_reload_result(future):
         logger.warning("Failed to live-reload translation settings.", exc_info=True)
     else:
         logger.info("Live-reloaded translation settings from dashboard.")
+
+
+def run_bot_coroutine(coro, timeout=30):
+    loop = getattr(client, "loop", None)
+    if loop is None or not loop.is_running():
+        coro.close()
+        raise RuntimeError("Bot event loop is not running.")
+    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    return future.result(timeout=timeout)
+
+
+def dashboard_avatar_url(user):
+    if not isinstance(user, dict):
+        return None
+    user_id = user.get("id")
+    avatar = user.get("avatar")
+    if not user_id or not avatar:
+        return None
+    extension = "gif" if str(avatar).startswith("a_") else "png"
+    return (
+        f"https://cdn.discordapp.com/avatars/{int(user_id)}/"
+        f"{avatar}.{extension}?size=128"
+    )
 
 
 def parse_bool_value(value):

@@ -5,6 +5,7 @@ import logging
 import re
 import sqlite3
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -975,6 +976,7 @@ class GeminiTranslateProvider:
             metadata={
                 "api_called": True,
                 "api_call_share": 1.0,
+                "api_request_key": uuid.uuid4().hex,
                 "batch_size": 1,
                 "model": model,
                 "usage": self._usage_from_payload(payload),
@@ -1070,6 +1072,7 @@ class GeminiTranslateProvider:
             raise TranslationError("Gemini returned an invalid translation batch.") from exc
 
         share = 1.0 / max(1, len(requests))
+        api_request_key = uuid.uuid4().hex
         results = []
         for index, request in enumerate(requests):
             item_id = self.batch_item_id(index)
@@ -1087,6 +1090,7 @@ class GeminiTranslateProvider:
                     metadata={
                         "api_called": True,
                         "api_call_share": share,
+                        "api_request_key": api_request_key,
                         "batch_size": len(requests),
                         "model": model,
                         "usage": self._usage_from_payload(payload),
@@ -1320,6 +1324,7 @@ class OpenAICompatibleTranslateProvider:
                 started_at=started_at,
                 batch_size=1,
                 api_call_share=1.0,
+                api_request_key=uuid.uuid4().hex,
             ),
         )
 
@@ -1369,6 +1374,7 @@ class OpenAICompatibleTranslateProvider:
 
         translations = self.translations_from_data(data)
         share = 1.0 / max(1, len(requests))
+        api_request_key = uuid.uuid4().hex
         results = []
         for index, request in enumerate(requests):
             item_id = self.batch_item_id(index)
@@ -1394,6 +1400,7 @@ class OpenAICompatibleTranslateProvider:
                         started_at=started_at,
                         batch_size=len(requests),
                         api_call_share=share,
+                        api_request_key=api_request_key,
                     ),
                 )
             )
@@ -1421,6 +1428,7 @@ class OpenAICompatibleTranslateProvider:
         started_at: float,
         batch_size: int,
         api_call_share: float,
+        api_request_key: str,
     ) -> dict:
         elapsed = time.monotonic() - started_at
         usage = dict(getattr(completion, "usage", None) or {})
@@ -1439,6 +1447,7 @@ class OpenAICompatibleTranslateProvider:
         return {
             "api_called": True,
             "api_call_share": float(api_call_share),
+            "api_request_key": api_request_key,
             "batch_size": int(batch_size),
             "model": str(model or ""),
             "usage": usage,

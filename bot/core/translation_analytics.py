@@ -3,6 +3,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -209,6 +210,30 @@ def analyze_text(text: str) -> TextAnalysis:
 class TranslationAnalytics:
     """Persistent analyzer for the translation flow and API cost telemetry."""
 
+    # New provider requests live in api_requests. Rows written before that
+    # table existed remain readable through the legacy translation_events
+    # allocation fields, so old databases keep working without double counting.
+    _API_CALL_ROWS_CTE = """
+        WITH api_call_rows AS (
+            SELECT
+                created_at, guild_id, source_lang, target_lang, provider, model,
+                1.0 AS api_calls,
+                batch_size AS batch_messages,
+                input_tokens, output_tokens, reasoning_tokens, cached_tokens,
+                total_tokens, cost, list_cost, allowance, latency_seconds
+            FROM api_requests
+            UNION ALL
+            SELECT
+                created_at, guild_id, source_lang, target_lang, provider, model,
+                api_call_share AS api_calls,
+                batch_size * api_call_share AS batch_messages,
+                input_tokens, output_tokens, reasoning_tokens, cached_tokens,
+                total_tokens, cost, list_cost, allowance, latency_seconds
+            FROM translation_events
+            WHERE api_called = 1 AND api_request_id IS NULL
+        )
+    """
+
     def __init__(self, path, *, redactor: Optional[PrivacyRedactor] = None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,6 +266,7 @@ class TranslationAnalytics:
                     cache_hit INTEGER NOT NULL DEFAULT 0,
                     api_called INTEGER NOT NULL DEFAULT 0,
                     api_call_share REAL NOT NULL DEFAULT 0,
+                    api_request_id INTEGER,
                     batch_size INTEGER NOT NULL DEFAULT 1,
                     model TEXT NOT NULL DEFAULT '',
                     input_tokens REAL NOT NULL DEFAULT 0,
@@ -259,6 +285,31 @@ class TranslationAnalytics:
                     ON translation_events (guild_id);
                 CREATE INDEX IF NOT EXISTS idx_translation_events_created
                     ON translation_events (created_at);
+
+                CREATE TABLE IF NOT EXISTS api_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    request_key TEXT NOT NULL UNIQUE,
+                    created_at REAL NOT NULL,
+                    guild_id TEXT NOT NULL DEFAULT '',
+                    source_lang TEXT NOT NULL DEFAULT '',
+                    target_lang TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    batch_size INTEGER NOT NULL DEFAULT 1,
+                    input_tokens REAL NOT NULL DEFAULT 0,
+                    output_tokens REAL NOT NULL DEFAULT 0,
+                    reasoning_tokens REAL NOT NULL DEFAULT 0,
+                    cached_tokens REAL NOT NULL DEFAULT 0,
+                    total_tokens REAL NOT NULL DEFAULT 0,
+                    cost REAL NOT NULL DEFAULT 0,
+                    list_cost REAL NOT NULL DEFAULT 0,
+                    allowance REAL NOT NULL DEFAULT 0,
+                    latency_seconds REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_api_requests_created
+                    ON api_requests (created_at);
+                CREATE INDEX IF NOT EXISTS idx_api_requests_guild
+                    ON api_requests (guild_id);
 
                 CREATE TABLE IF NOT EXISTS word_counts (
                     guild_id TEXT NOT NULL DEFAULT '',
@@ -304,6 +355,7 @@ class TranslationAnalytics:
             "cache_hit": "INTEGER NOT NULL DEFAULT 0",
             "api_called": "INTEGER NOT NULL DEFAULT 0",
             "api_call_share": "REAL NOT NULL DEFAULT 0",
+            "api_request_id": "INTEGER",
             "batch_size": "INTEGER NOT NULL DEFAULT 1",
             "model": "TEXT NOT NULL DEFAULT ''",
             "input_tokens": "REAL NOT NULL DEFAULT 0",
@@ -347,6 +399,7 @@ class TranslationAnalytics:
         allowance=None,
         latency_seconds: float = 0.0,
         redaction_names=None,
+        api_request: Optional[dict] = None,
     ) -> None:
         redaction = self.redactor.redact(
             source_text,
@@ -361,28 +414,154 @@ class TranslationAnalytics:
         channel_key = "" if channel_id in (None, "") else str(channel_id)
         timestamp = time.time() if created_at is None else float(created_at)
         usage = usage if isinstance(usage, dict) else {}
+        api_request_payload = (
+            dict(api_request) if isinstance(api_request, dict) else {}
+        )
+        effective_api_call = (
+            bool(api_called) or bool(api_request_payload)
+        ) and not bool(cache_hit)
+        request_batch_size = max(
+            1,
+            int(api_request_payload.get("batch_size") or batch_size or 1),
+        )
+        request_usage = api_request_payload.get("usage")
+        if not isinstance(request_usage, dict):
+            request_usage = usage
 
-        effective_api_call = bool(api_called) and not bool(cache_hit)
-        share = max(0.0, float(api_call_share or 0.0)) if effective_api_call else 0.0
-        input_tokens = _number(usage.get("input_tokens")) * share
-        output_tokens = _number(usage.get("output_tokens")) * share
-        reasoning_tokens = _number(usage.get("reasoning_tokens")) * share
-        cached_tokens = _number(usage.get("cached_tokens")) * share
-        total_tokens = _number(usage.get("total_tokens")) * share
-        effective_cost = _number(
-            cost if cost is not None else usage.get("cost")
-        ) * share
-        effective_list_cost = _number(
-            list_cost if list_cost is not None else usage.get("list_cost")
-        ) * share
-        effective_allowance = _number(
-            allowance if allowance is not None else usage.get("allowance")
-        ) * share
-        effective_latency = max(0.0, float(latency_seconds or 0.0)) * share
+        if effective_api_call and api_request_payload:
+            full_input_tokens = _number(
+                api_request_payload.get("input_tokens", request_usage.get("input_tokens"))
+            )
+            full_output_tokens = _number(
+                api_request_payload.get("output_tokens", request_usage.get("output_tokens"))
+            )
+            full_reasoning_tokens = _number(
+                api_request_payload.get(
+                    "reasoning_tokens",
+                    request_usage.get("reasoning_tokens"),
+                )
+            )
+            full_cached_tokens = _number(
+                api_request_payload.get("cached_tokens", request_usage.get("cached_tokens"))
+            )
+            full_total_tokens = _number(
+                api_request_payload.get("total_tokens", request_usage.get("total_tokens"))
+            )
+            full_cost = _number(
+                api_request_payload.get("cost")
+                if api_request_payload.get("cost") is not None
+                else cost if cost is not None else request_usage.get("cost")
+            )
+            full_list_cost = _number(
+                api_request_payload.get("list_cost")
+                if api_request_payload.get("list_cost") is not None
+                else list_cost
+                if list_cost is not None
+                else request_usage.get("list_cost")
+            )
+            full_allowance = _number(
+                api_request_payload.get("allowance")
+                if api_request_payload.get("allowance") is not None
+                else allowance
+                if allowance is not None
+                else request_usage.get("allowance")
+            )
+            full_latency = max(
+                0.0,
+                float(
+                    api_request_payload.get(
+                        "latency_seconds",
+                        latency_seconds or 0.0,
+                    )
+                    or 0.0
+                ),
+            )
+            share = 1.0 / request_batch_size
+            input_tokens = full_input_tokens * share
+            output_tokens = full_output_tokens * share
+            reasoning_tokens = full_reasoning_tokens * share
+            cached_tokens = full_cached_tokens * share
+            total_tokens = full_total_tokens * share
+            effective_cost = full_cost * share
+            effective_list_cost = full_list_cost * share
+            effective_allowance = full_allowance * share
+            effective_latency = full_latency * share
+            event_provider = str(
+                api_request_payload.get("provider") or provider or ""
+            )
+            event_model = str(api_request_payload.get("model") or model or "")
+            event_source_lang = str(
+                api_request_payload.get("source_lang") or source_lang or ""
+            ).casefold()
+            event_target_lang = str(
+                api_request_payload.get("target_lang") or target_lang or ""
+            ).casefold()
+            event_guild_key = (
+                guild_key
+                if guild_key
+                else str(api_request_payload.get("guild_id") or "")
+            )
+        else:
+            share = (
+                max(0.0, float(api_call_share or 0.0))
+                if effective_api_call
+                else 0.0
+            )
+            full_input_tokens = _number(usage.get("input_tokens"))
+            full_output_tokens = _number(usage.get("output_tokens"))
+            full_reasoning_tokens = _number(usage.get("reasoning_tokens"))
+            full_cached_tokens = _number(usage.get("cached_tokens"))
+            full_total_tokens = _number(usage.get("total_tokens"))
+            full_cost = _number(cost if cost is not None else usage.get("cost"))
+            full_list_cost = _number(
+                list_cost if list_cost is not None else usage.get("list_cost")
+            )
+            full_allowance = _number(
+                allowance if allowance is not None else usage.get("allowance")
+            )
+            full_latency = max(0.0, float(latency_seconds or 0.0))
+            input_tokens = full_input_tokens * share
+            output_tokens = full_output_tokens * share
+            reasoning_tokens = full_reasoning_tokens * share
+            cached_tokens = full_cached_tokens * share
+            total_tokens = full_total_tokens * share
+            effective_cost = full_cost * share
+            effective_list_cost = full_list_cost * share
+            effective_allowance = full_allowance * share
+            effective_latency = full_latency * share
+            event_provider = str(provider or "")
+            event_model = str(model or "")
+            event_source_lang = str(source_lang or "").casefold()
+            event_target_lang = str(target_lang or "").casefold()
+            event_guild_key = guild_key
         redaction_total = sum(redaction.categories.values())
 
         try:
             with self._lock, closing(self._connect()) as connection:
+                api_request_id = None
+                if effective_api_call and api_request_payload:
+                    api_request_id = self._upsert_api_request(
+                        connection,
+                        api_request_payload,
+                        {
+                            "created_at": timestamp,
+                            "guild_id": guild_key,
+                            "source_lang": source_lang,
+                            "target_lang": target_lang,
+                            "provider": provider,
+                            "model": model,
+                            "batch_size": request_batch_size,
+                            "input_tokens": full_input_tokens,
+                            "output_tokens": full_output_tokens,
+                            "reasoning_tokens": full_reasoning_tokens,
+                            "cached_tokens": full_cached_tokens,
+                            "total_tokens": full_total_tokens,
+                            "cost": full_cost,
+                            "list_cost": full_list_cost,
+                            "allowance": full_allowance,
+                            "latency_seconds": full_latency,
+                        },
+                    )
                 connection.execute(
                     """
                     INSERT INTO translation_events (
@@ -390,23 +569,23 @@ class TranslationAnalytics:
                         target_lang, provider, was_translated, word_count,
                         char_count, translated_word_count,
                         translated_char_count, cache_hit, api_called,
-                        api_call_share, batch_size, model, input_tokens,
-                        output_tokens, reasoning_tokens, cached_tokens,
-                        total_tokens, cost, list_cost, allowance,
-                        latency_seconds, redaction_count
+                        api_call_share, api_request_id, batch_size, model,
+                        input_tokens, output_tokens, reasoning_tokens,
+                        cached_tokens, total_tokens, cost, list_cost,
+                        allowance, latency_seconds, redaction_count
                     )
                     VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
                         timestamp,
-                        guild_key,
+                        event_guild_key,
                         channel_key,
-                        str(source_lang or "").casefold(),
-                        str(target_lang or "").casefold(),
-                        str(provider or ""),
+                        event_source_lang,
+                        event_target_lang,
+                        event_provider,
                         1 if was_translated else 0,
                         analysis.word_count,
                         analysis.char_count,
@@ -415,8 +594,9 @@ class TranslationAnalytics:
                         1 if cache_hit else 0,
                         1 if effective_api_call else 0,
                         share,
-                        max(1, int(batch_size or 1)),
-                        str(model or ""),
+                        api_request_id,
+                        request_batch_size if api_request_payload else max(1, int(batch_size or 1)),
+                        event_model,
                         input_tokens,
                         output_tokens,
                         reasoning_tokens,
@@ -430,13 +610,20 @@ class TranslationAnalytics:
                     ),
                 )
                 for word, count in analysis.word_counts.items():
-                    self._increment(connection, "word_counts", "word", guild_key, word, count)
+                    self._increment(
+                        connection,
+                        "word_counts",
+                        "word",
+                        event_guild_key,
+                        word,
+                        count,
+                    )
                 for topic in analysis.topics:
                     self._increment(
                         connection,
                         "topic_counts",
                         "topic",
-                        guild_key,
+                        event_guild_key,
                         topic,
                         1,
                     )
@@ -445,7 +632,7 @@ class TranslationAnalytics:
                         connection,
                         "emoji_counts",
                         "emoji",
-                        guild_key,
+                        event_guild_key,
                         emoji,
                         count,
                     )
@@ -454,13 +641,129 @@ class TranslationAnalytics:
                         connection,
                         "redaction_counts",
                         "category",
-                        guild_key,
+                        event_guild_key,
                         category,
                         count,
                     )
                 connection.commit()
         except sqlite3.Error:
             log.warning("Failed to record translation analytics.", exc_info=True)
+
+    @staticmethod
+    def _upsert_api_request(connection, payload: dict, defaults: dict) -> int:
+        request_key = str(
+            payload.get("request_key")
+            or payload.get("api_request_key")
+            or uuid.uuid4().hex
+        )
+        usage = payload.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        values = {
+            "created_at": float(payload.get("created_at") or defaults["created_at"]),
+            "guild_id": str(payload.get("guild_id") or defaults["guild_id"] or ""),
+            "source_lang": str(
+                payload.get("source_lang") or defaults["source_lang"] or ""
+            ).casefold(),
+            "target_lang": str(
+                payload.get("target_lang") or defaults["target_lang"] or ""
+            ).casefold(),
+            "provider": str(payload.get("provider") or defaults["provider"] or ""),
+            "model": str(payload.get("model") or defaults["model"] or ""),
+            "batch_size": max(
+                1,
+                int(payload.get("batch_size") or defaults["batch_size"] or 1),
+            ),
+            "input_tokens": _number(
+                payload.get("input_tokens", usage.get("input_tokens"))
+                if payload.get("input_tokens") is not None
+                else defaults["input_tokens"]
+            ),
+            "output_tokens": _number(
+                payload.get("output_tokens", usage.get("output_tokens"))
+                if payload.get("output_tokens") is not None
+                else defaults["output_tokens"]
+            ),
+            "reasoning_tokens": _number(
+                payload.get("reasoning_tokens", usage.get("reasoning_tokens"))
+                if payload.get("reasoning_tokens") is not None
+                else defaults["reasoning_tokens"]
+            ),
+            "cached_tokens": _number(
+                payload.get("cached_tokens", usage.get("cached_tokens"))
+                if payload.get("cached_tokens") is not None
+                else defaults["cached_tokens"]
+            ),
+            "total_tokens": _number(
+                payload.get("total_tokens", usage.get("total_tokens"))
+                if payload.get("total_tokens") is not None
+                else defaults["total_tokens"]
+            ),
+            "cost": _number(
+                payload.get("cost")
+                if payload.get("cost") is not None
+                else usage.get("cost")
+                if usage.get("cost") is not None
+                else defaults["cost"]
+            ),
+            "list_cost": _number(
+                payload.get("list_cost")
+                if payload.get("list_cost") is not None
+                else usage.get("list_cost")
+                if usage.get("list_cost") is not None
+                else defaults["list_cost"]
+            ),
+            "allowance": _number(
+                payload.get("allowance")
+                if payload.get("allowance") is not None
+                else usage.get("allowance")
+                if usage.get("allowance") is not None
+                else defaults["allowance"]
+            ),
+            "latency_seconds": max(
+                0.0,
+                float(
+                    payload.get("latency_seconds")
+                    if payload.get("latency_seconds") is not None
+                    else defaults["latency_seconds"]
+                ),
+            ),
+        }
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO api_requests (
+                request_key, created_at, guild_id, source_lang, target_lang,
+                provider, model, batch_size, input_tokens, output_tokens,
+                reasoning_tokens, cached_tokens, total_tokens, cost, list_cost,
+                allowance, latency_seconds
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request_key,
+                values["created_at"],
+                values["guild_id"],
+                values["source_lang"],
+                values["target_lang"],
+                values["provider"],
+                values["model"],
+                values["batch_size"],
+                values["input_tokens"],
+                values["output_tokens"],
+                values["reasoning_tokens"],
+                values["cached_tokens"],
+                values["total_tokens"],
+                values["cost"],
+                values["list_cost"],
+                values["allowance"],
+                values["latency_seconds"],
+            ),
+        )
+        row = connection.execute(
+            "SELECT id FROM api_requests WHERE request_key = ?",
+            (request_key,),
+        ).fetchone()
+        return int(row[0])
 
     record = record_translation
 
@@ -511,9 +814,18 @@ class TranslationAnalytics:
                     COALESCE(SUM(cache_hit), 0) AS cache_hits,
                     COALESCE(SUM(CASE WHEN api_called = 1 THEN 1 ELSE 0 END), 0)
                         AS api_messages,
-                    COALESCE(SUM(api_call_share), 0) AS api_calls,
-                    COALESCE(SUM(batch_size * api_call_share), 0)
-                        AS weighted_batch_size,
+                    COALESCE(SUM(redaction_count), 0) AS redactions
+                FROM translation_events
+                """
+                + where,
+                params,
+            ).fetchone()
+            api_totals = connection.execute(
+                self._API_CALL_ROWS_CTE
+                + """
+                SELECT
+                    COALESCE(SUM(api_calls), 0) AS api_calls,
+                    COALESCE(SUM(batch_messages), 0) AS weighted_batch_size,
                     COALESCE(SUM(input_tokens), 0) AS input_tokens,
                     COALESCE(SUM(output_tokens), 0) AS output_tokens,
                     COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
@@ -522,9 +834,8 @@ class TranslationAnalytics:
                     COALESCE(SUM(cost), 0) AS cost,
                     COALESCE(SUM(list_cost), 0) AS list_cost,
                     COALESCE(SUM(allowance), 0) AS allowance,
-                    COALESCE(SUM(latency_seconds), 0) AS latency_seconds,
-                    COALESCE(SUM(redaction_count), 0) AS redactions
-                FROM translation_events
+                    COALESCE(SUM(latency_seconds), 0) AS latency_seconds
+                FROM api_call_rows
                 """
                 + where,
                 params,
@@ -567,96 +878,146 @@ class TranslationAnalytics:
                 count_key="category",
             )
 
-            directions = [
-                {
-                    "direction": f"{row['source_lang']}->{row['target_lang']}",
-                    "count": int(row["count"]),
-                    "api_calls": float(row["api_calls"] or 0),
-                    "total_tokens": _number(row["total_tokens"]),
-                    "cost": _number(row["cost"]),
-                    "list_cost": _number(row["list_cost"]),
-                }
+            direction_counts = {
+                (row["source_lang"], row["target_lang"]): int(row["count"])
                 for row in connection.execute(
                     """
-                    SELECT source_lang, target_lang,
-                        COUNT(*) AS count,
-                        COALESCE(SUM(api_call_share), 0) AS api_calls,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost), 0) AS cost,
-                        COALESCE(SUM(list_cost), 0) AS list_cost
+                    SELECT source_lang, target_lang, COUNT(*) AS count
                     FROM translation_events
                     WHERE was_translated = 1
                     """
                     + where_and
-                    + """
-                    GROUP BY source_lang, target_lang
-                    ORDER BY count DESC, source_lang ASC, target_lang ASC
-                    LIMIT ?
-                    """,
-                    params + (safe_limit,),
+                    + " GROUP BY source_lang, target_lang",
+                    params,
                 )
-            ]
-            providers = [
-                {
-                    "provider": row["provider"],
-                    "count": int(row["count"]),
-                    "api_calls": float(row["api_calls"] or 0),
-                    "total_tokens": _number(row["total_tokens"]),
-                    "cost": _number(row["cost"]),
-                    "list_cost": _number(row["list_cost"]),
-                }
+            }
+            direction_api = {}
+            for row in connection.execute(
+                self._API_CALL_ROWS_CTE
+                + """
+                SELECT source_lang, target_lang,
+                    COALESCE(SUM(api_calls), 0) AS api_calls,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(cost), 0) AS cost,
+                    COALESCE(SUM(list_cost), 0) AS list_cost
+                FROM api_call_rows
+                WHERE (source_lang != '' OR target_lang != '')
+                """
+                + where_and
+                + " GROUP BY source_lang, target_lang",
+                params,
+            ):
+                direction_api[(row["source_lang"], row["target_lang"])] = row
+            direction_keys = set(direction_counts) | set(direction_api)
+            directions = []
+            for source_lang, target_lang in sorted(
+                direction_keys,
+                key=lambda item: (
+                    -direction_counts.get(item, 0),
+                    item[0],
+                    item[1],
+                ),
+            )[:safe_limit]:
+                api_row = direction_api.get((source_lang, target_lang))
+                directions.append(
+                    {
+                        "direction": f"{source_lang}->{target_lang}",
+                        "count": direction_counts.get((source_lang, target_lang), 0),
+                        "api_calls": _clean_api_calls(
+                            api_row["api_calls"] if api_row else 0
+                        ),
+                        "total_tokens": _number(
+                            api_row["total_tokens"] if api_row else 0
+                        ),
+                        "cost": _number(api_row["cost"] if api_row else 0),
+                        "list_cost": _number(api_row["list_cost"] if api_row else 0),
+                    }
+                )
+
+            provider_counts = {
+                row["provider"]: int(row["count"])
                 for row in connection.execute(
                     """
-                    SELECT provider,
-                        COUNT(*) AS count,
-                        COALESCE(SUM(api_call_share), 0) AS api_calls,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost), 0) AS cost,
-                        COALESCE(SUM(list_cost), 0) AS list_cost
+                    SELECT provider, COUNT(*) AS count
                     FROM translation_events
                     WHERE was_translated = 1
                     """
                     + where_and
-                    + """
-                    GROUP BY provider
-                    ORDER BY count DESC, provider ASC
-                    LIMIT ?
-                    """,
-                    params + (safe_limit,),
+                    + " GROUP BY provider",
+                    params,
                 )
-            ]
+            }
+            provider_api = {}
+            for row in connection.execute(
+                self._API_CALL_ROWS_CTE
+                + """
+                SELECT provider,
+                    COALESCE(SUM(api_calls), 0) AS api_calls,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(cost), 0) AS cost,
+                    COALESCE(SUM(list_cost), 0) AS list_cost
+                FROM api_call_rows
+                WHERE provider != ''
+                """
+                + where_and
+                + " GROUP BY provider",
+                params,
+            ):
+                provider_api[row["provider"]] = row
+            provider_keys = set(provider_counts) | set(provider_api)
+            providers = []
+            for provider_name in sorted(
+                provider_keys,
+                key=lambda item: (-provider_counts.get(item, 0), item),
+            )[:safe_limit]:
+                api_row = provider_api.get(provider_name)
+                providers.append(
+                    {
+                        "provider": provider_name,
+                        "count": provider_counts.get(provider_name, 0),
+                        "api_calls": _clean_api_calls(
+                            api_row["api_calls"] if api_row else 0
+                        ),
+                        "total_tokens": _number(
+                            api_row["total_tokens"] if api_row else 0
+                        ),
+                        "cost": _number(api_row["cost"] if api_row else 0),
+                        "list_cost": _number(api_row["list_cost"] if api_row else 0),
+                    }
+                )
             cost_by_model = []
             for row in connection.execute(
-                    """
-                    SELECT model,
-                        COUNT(*) AS messages,
-                        COALESCE(SUM(api_call_share), 0) AS api_calls,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                        COALESCE(SUM(cost), 0) AS cost,
-                        COALESCE(SUM(list_cost), 0) AS list_cost,
-                        COALESCE(SUM(latency_seconds), 0) AS latency_seconds
-                    FROM translation_events
-                    WHERE api_called = 1
-                    """
-                    + where_and
-                    + """
-                    GROUP BY model
-                    ORDER BY list_cost DESC, cost DESC, messages DESC
-                    LIMIT ?
-                    """,
-                    params + (safe_limit,),
-                ):
+                self._API_CALL_ROWS_CTE
+                + """
+                SELECT
+                    CASE WHEN model = '' THEN 'unknown' ELSE model END AS model,
+                    COALESCE(SUM(batch_messages), 0) AS messages,
+                    COALESCE(SUM(api_calls), 0) AS api_calls,
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(cost), 0) AS cost,
+                    COALESCE(SUM(list_cost), 0) AS list_cost,
+                    COALESCE(SUM(latency_seconds), 0) AS latency_seconds
+                FROM api_call_rows
+                """
+                + where
+                + """
+                GROUP BY CASE WHEN model = '' THEN 'unknown' ELSE model END
+                ORDER BY list_cost DESC, cost DESC, messages DESC
+                LIMIT ?
+                """,
+                params + (safe_limit,),
+            ):
                 model_cost = _number(row["cost"])
                 model_list_cost = _number(row["list_cost"])
                 cost_by_model.append(
                     {
                         "model": row["model"] or "unknown",
                         "messages": int(row["messages"] or 0),
-                        "api_calls": float(row["api_calls"] or 0),
+                        "api_calls": _clean_api_calls(row["api_calls"]),
                         "input_tokens": _number(row["input_tokens"]),
                         "output_tokens": _number(row["output_tokens"]),
                         "reasoning_tokens": _number(row["reasoning_tokens"]),
@@ -671,56 +1032,77 @@ class TranslationAnalytics:
                     }
                 )
 
-            daily_rows = connection.execute(
+            message_daily_rows = connection.execute(
                 """
                 SELECT
                     date(created_at, 'unixepoch') AS day,
                     COUNT(*) AS messages,
                     COALESCE(SUM(was_translated), 0) AS messages_translated,
                     COALESCE(SUM(cache_hit), 0) AS cache_hits,
-                    COALESCE(SUM(api_call_share), 0) AS api_calls,
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                    COALESCE(SUM(cost), 0) AS cost,
-                    COALESCE(SUM(list_cost), 0) AS list_cost,
                     COALESCE(SUM(translated_word_count), 0) AS translated_words,
                     COALESCE(SUM(redaction_count), 0) AS redactions
                 FROM translation_events
                 """
                 + where
-                + """
-                GROUP BY day
-                ORDER BY day DESC
-                LIMIT 60
-                """,
+                + " GROUP BY day ORDER BY day DESC LIMIT 60",
                 params,
             )
+            message_daily = {row["day"]: row for row in message_daily_rows}
+            api_daily = {
+                row["day"]: row
+                for row in connection.execute(
+                    self._API_CALL_ROWS_CTE
+                    + """
+                    SELECT
+                        date(created_at, 'unixepoch') AS day,
+                        COALESCE(SUM(api_calls), 0) AS api_calls,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cost), 0) AS cost,
+                        COALESCE(SUM(list_cost), 0) AS list_cost
+                    FROM api_call_rows
+                    """
+                    + where
+                    + " GROUP BY day ORDER BY day DESC LIMIT 60",
+                    params,
+                )
+            }
             daily = []
-            for row in daily_rows:
-                day_cost = _number(row["cost"])
-                day_list_cost = _number(row["list_cost"])
+            for day in sorted(set(message_daily) | set(api_daily), reverse=True)[:60]:
+                row = message_daily.get(day)
+                api_row = api_daily.get(day)
+                day_cost = _number(api_row["cost"] if api_row else 0)
+                day_list_cost = _number(api_row["list_cost"] if api_row else 0)
                 daily.append(
                     {
-                        "day": row["day"],
-                        "messages": int(row["messages"] or 0),
-                        "messages_translated": int(row["messages_translated"] or 0),
-                        "cache_hits": int(row["cache_hits"] or 0),
-                        "api_calls": float(row["api_calls"] or 0),
-                        "input_tokens": _number(row["input_tokens"]),
-                        "output_tokens": _number(row["output_tokens"]),
-                        "reasoning_tokens": _number(row["reasoning_tokens"]),
-                        "cached_tokens": _number(row["cached_tokens"]),
-                        "total_tokens": _number(row["total_tokens"]),
+                        "day": day,
+                        "messages": int(row["messages"] or 0) if row else 0,
+                        "messages_translated": (
+                            int(row["messages_translated"] or 0) if row else 0
+                        ),
+                        "cache_hits": int(row["cache_hits"] or 0) if row else 0,
+                        "api_calls": _clean_api_calls(
+                            api_row["api_calls"] if api_row else 0
+                        ),
+                        "input_tokens": _number(api_row["input_tokens"] if api_row else 0),
+                        "output_tokens": _number(api_row["output_tokens"] if api_row else 0),
+                        "reasoning_tokens": _number(
+                            api_row["reasoning_tokens"] if api_row else 0
+                        ),
+                        "cached_tokens": _number(api_row["cached_tokens"] if api_row else 0),
+                        "total_tokens": _number(api_row["total_tokens"] if api_row else 0),
                         "cost": day_cost,
                         "list_cost": day_list_cost,
                         "effective_cost": (
                             day_cost if day_cost > 0 else day_list_cost
                         ),
-                        "translated_words": int(row["translated_words"] or 0),
-                        "redactions": int(row["redactions"] or 0),
+                        "translated_words": (
+                            int(row["translated_words"] or 0) if row else 0
+                        ),
+                        "redactions": int(row["redactions"] or 0) if row else 0,
                     }
                 )
             daily.reverse()
@@ -729,11 +1111,11 @@ class TranslationAnalytics:
         messages_translated = int(totals["messages_translated"] or 0)
         cache_hits = int(totals["cache_hits"] or 0)
         api_messages = int(totals["api_messages"] or 0)
-        api_calls = _number(totals["api_calls"])
-        weighted_batch_size = _number(totals["weighted_batch_size"])
-        cost = _number(totals["cost"])
-        list_cost = _number(totals["list_cost"])
-        allowance = _number(totals["allowance"])
+        api_calls = _number(api_totals["api_calls"])
+        weighted_batch_size = _number(api_totals["weighted_batch_size"])
+        cost = _number(api_totals["cost"])
+        list_cost = _number(api_totals["list_cost"])
+        allowance = _number(api_totals["allowance"])
         if cost > 0:
             effective_cost = cost
             cost_source = "actual"
@@ -747,8 +1129,8 @@ class TranslationAnalytics:
             effective_cost = 0.0
             cost_source = "none"
         translated_words = int(totals["translated_words"] or 0)
-        total_tokens = _number(totals["total_tokens"])
-        latency_seconds = _number(totals["latency_seconds"])
+        total_tokens = _number(api_totals["total_tokens"])
+        latency_seconds = _number(api_totals["latency_seconds"])
 
         average_cost_per_message = (
             effective_cost / messages_translated if messages_translated else 0.0
@@ -767,7 +1149,7 @@ class TranslationAnalytics:
             "cache_hits": cache_hits,
             "cache_hit_rate": (cache_hits / total_messages) if total_messages else 0.0,
             "api_messages": api_messages,
-            "api_calls": round(api_calls, 4),
+            "api_calls": _clean_api_calls(api_calls),
             "average_batch_size": (
                 round(weighted_batch_size / api_calls, 2) if api_calls else 0.0
             ),
@@ -776,12 +1158,12 @@ class TranslationAnalytics:
             "translated_words": translated_words,
             "total_characters": int(totals["total_characters"] or 0),
             "translated_characters": int(totals["translated_characters"] or 0),
-            "input_tokens": _round_number(_number(totals["input_tokens"])),
-            "output_tokens": _round_number(_number(totals["output_tokens"])),
+            "input_tokens": _round_number(_number(api_totals["input_tokens"])),
+            "output_tokens": _round_number(_number(api_totals["output_tokens"])),
             "reasoning_tokens": _round_number(
-                _number(totals["reasoning_tokens"])
+                _number(api_totals["reasoning_tokens"])
             ),
-            "cached_tokens": _round_number(_number(totals["cached_tokens"])),
+            "cached_tokens": _round_number(_number(api_totals["cached_tokens"])),
             "total_tokens": _round_number(total_tokens),
             "cost": cost,
             "list_cost": list_cost,
@@ -879,6 +1261,16 @@ def _number(value) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _clean_api_calls(value):
+    number = _number(value)
+    rounded = round(number)
+    if abs(number - rounded) < 1e-9:
+        return int(rounded)
+    # Legacy databases stored fractional per-message shares; keep those values
+    # visible instead of silently distorting old totals.
+    return round(number, 4)
 
 
 def _round_number(value: float) -> float:

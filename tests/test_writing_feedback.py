@@ -288,6 +288,45 @@ async def test_writing_feedback_service_falls_back_to_rule_recommendation():
     assert checked.recommendation == "Je vais au magasin."
 
 
+class CountingFeedbackProvider:
+    name = "counting"
+
+    def __init__(self):
+        self.calls = 0
+
+    def supports(self, language):
+        return language == "fr"
+
+    def check_sync(self, request):
+        self.calls += 1
+        raise AssertionError("suggestion should not run feedback scoring")
+
+
+@pytest.mark.asyncio
+async def test_writing_feedback_service_suggestion_uses_one_rewrite_call():
+    feedback_provider = CountingFeedbackProvider()
+    rewrite_provider = FakeRewriteProvider(
+        "Comme il pleuvait, je suis resté à la maison.",
+        notes=("Adds a cause-result connector.",),
+    )
+    service = WritingFeedbackService(
+        [feedback_provider],
+        rewrite_provider=rewrite_provider,
+    )
+
+    result = await service.suggest(
+        WritingFeedbackRequest("Il pleuvait je suis resté.", "fr")
+    )
+
+    assert result is not None
+    assert result.recommendation == "Comme il pleuvait, je suis resté à la maison."
+    assert result.rewrite_notes == ("Adds a cause-result connector.",)
+    assert result.llm_rewrite is True
+    assert result.target_level == "Fluent"
+    assert rewrite_provider.calls == 1
+    assert feedback_provider.calls == 0
+
+
 def test_score_issues_penalizes_dense_short_messages():
     issues = (
         WritingFeedbackIssue(0, 2, "Issue 1."),

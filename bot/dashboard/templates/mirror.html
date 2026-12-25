@@ -1,0 +1,1377 @@
+{% extends "base.html" %}
+{% block title %}Mirror Chat{% endblock %}
+{% block content %}
+<style>
+  .page-shell.mirror-page-shell {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .mirror-toast {
+    position: fixed;
+    top: 1rem;
+    right: 1rem;
+    z-index: 100;
+    max-width: 32rem;
+    margin: 0;
+    padding: 0.7rem 0.95rem;
+    border: 1px solid rgba(162, 181, 147, 0.3);
+    border-left: 3px solid var(--sage);
+    border-radius: var(--radius);
+    background: rgba(27, 20, 17, 0.96);
+    color: #d3dfca;
+    font-size: 0.8rem;
+    box-shadow: var(--shadow);
+  }
+
+  .mirror-toast.error {
+    border-color: rgba(215, 143, 143, 0.3);
+    border-left-color: var(--rose);
+    background: rgba(215, 143, 143, 0.07);
+    color: #efbcbc;
+  }
+
+  .discord-shell {
+    display: grid;
+    grid-template-columns: 215px minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    background: #17120f;
+    box-shadow: none;
+  }
+
+  .discord-channels {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.9rem 0.55rem;
+    border-right: 1px solid rgba(247, 224, 198, 0.08);
+    background: #13100d;
+    overflow-y: auto;
+  }
+
+  .discord-guild-name {
+    padding: 0.15rem 0.55rem 0.75rem;
+    border-bottom: 1px solid rgba(247, 224, 198, 0.08);
+    margin-bottom: 0.55rem;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    line-height: 1.2;
+  }
+
+  .discord-channel-label {
+    margin: 0.35rem 0.55rem 0.25rem;
+    color: var(--faint);
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+  }
+
+  .discord-channel-item {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.48rem 0.55rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-body);
+    font-size: 0.79rem;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .discord-channel-item:hover {
+    background: rgba(255, 240, 224, 0.05);
+    color: var(--text);
+  }
+
+  .discord-channel-item.active {
+    background: rgba(240, 160, 116, 0.13);
+    color: #ffe1ca;
+  }
+
+  .discord-channel-item .hash {
+    color: var(--faint);
+    font-size: 0.9rem;
+  }
+
+  .discord-channel-item .lang {
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  .discord-chat {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #1a1512;
+  }
+
+  .discord-chat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 3.05rem;
+    padding: 0.65rem 1rem;
+    border-bottom: 1px solid rgba(247, 224, 198, 0.08);
+    background: rgba(22, 17, 14, 0.96);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+  }
+
+  .discord-chat-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .discord-chat-title .hash {
+    color: var(--faint);
+    font-size: 1.3rem;
+    line-height: 1;
+  }
+
+  .discord-chat-title strong {
+    color: var(--text);
+    font-size: 0.9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .discord-chat-topic {
+    padding-left: 0.65rem;
+    border-left: 1px solid var(--line);
+    color: var(--faint);
+    font-size: 0.7rem;
+    white-space: nowrap;
+  }
+
+  .discord-guild-switch {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .discord-guild-switch select {
+    max-width: 11rem;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.4rem;
+    background: #211915;
+    color: var(--muted);
+    font-family: var(--font-body);
+    font-size: 0.7rem;
+  }
+
+  .discord-messages {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.9rem 0.4rem 0.8rem;
+  }
+
+  .discord-message {
+    display: grid;
+    grid-template-columns: 2.35rem minmax(0, 1fr);
+    gap: 0.7rem;
+    padding: 0.42rem 0.9rem 0.55rem;
+    position: relative;
+  }
+
+  .discord-message:hover {
+    background: rgba(255, 240, 224, 0.025);
+  }
+
+  .discord-message.hidden-by-filter {
+    display: none;
+  }
+
+  .discord-avatar {
+    display: grid;
+    place-items: center;
+    width: 2.35rem;
+    height: 2.35rem;
+    border-radius: 999px;
+    color: #1d130d;
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-weight: 700;
+  }
+
+  .discord-avatar.side-mirror {
+    background: linear-gradient(145deg, #f0a074, #e9c17c);
+  }
+
+  .discord-avatar.side-source {
+    background: linear-gradient(145deg, #9bb4c2, #adc09a);
+  }
+
+  .discord-message-main {
+    min-width: 0;
+  }
+
+  .discord-message-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+    line-height: 1.25;
+  }
+
+  .discord-author {
+    color: #f3e5d5;
+    font-size: 0.83rem;
+    font-weight: 700;
+  }
+
+  .discord-side-tag {
+    padding: 0.08rem 0.35rem;
+    border-radius: 0.25rem;
+    background: rgba(240, 160, 116, 0.12);
+    color: var(--terracotta);
+    font-size: 0.61rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+
+  .discord-message[data-side="source"] .discord-side-tag {
+    background: rgba(155, 180, 194, 0.12);
+    color: var(--dusty-blue);
+  }
+
+  .discord-time {
+    color: var(--faint);
+    font-size: 0.62rem;
+  }
+
+  .discord-jump {
+    margin-left: auto;
+    color: var(--faint);
+    text-decoration: none;
+    font-size: 0.62rem;
+  }
+
+  .discord-jump:hover {
+    color: var(--terracotta);
+  }
+
+  .discord-message-text {
+    margin-top: 0.18rem;
+    color: #ebe0d3;
+    font-size: 0.86rem;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .discord-message-text a {
+    color: #8fb8e8;
+    text-decoration: none;
+  }
+
+  .discord-message-text a:hover {
+    text-decoration: underline;
+  }
+
+  .discord-message-text strong {
+    color: #fbf1e5;
+    font-weight: 800;
+  }
+
+  .discord-message-text em {
+    font-style: italic;
+  }
+
+  .discord-message-text u {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .discord-message-text s {
+    color: var(--faint);
+    text-decoration: line-through;
+  }
+
+  .discord-message-text code {
+    padding: 0.08rem 0.3rem;
+    border: 1px solid rgba(247, 224, 198, 0.11);
+    border-radius: 0.25rem;
+    background: rgba(0, 0, 0, 0.34);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.82em;
+  }
+
+  .discord-message-text pre {
+    margin: 0.45rem 0;
+    padding: 0.6rem 0.7rem;
+    overflow-x: auto;
+    border: 1px solid rgba(247, 224, 198, 0.11);
+    border-radius: 0.4rem;
+    background: rgba(0, 0, 0, 0.32);
+    white-space: pre;
+  }
+
+  .discord-message-text pre code {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: 0.78rem;
+  }
+
+  .discord-message-text blockquote {
+    margin: 0.4rem 0;
+    padding: 0.05rem 0 0.05rem 0.7rem;
+    border-left: 3px solid var(--line-strong);
+    color: var(--muted);
+  }
+
+  .discord-message-text .md-heading {
+    margin: 0.35rem 0 0.2rem;
+    color: #fbf1e5;
+    font-size: 1rem;
+    font-weight: 800;
+    line-height: 1.25;
+  }
+
+  .discord-message-text h2.md-heading {
+    font-size: 0.94rem;
+  }
+
+  .discord-message-text h3.md-heading {
+    font-size: 0.88rem;
+  }
+
+  .discord-message-text .md-list {
+    margin: 0.3rem 0;
+    padding-left: 1.25rem;
+  }
+
+  .discord-message-text .md-spoiler {
+    padding: 0.05rem 0.25rem;
+    border-radius: 0.25rem;
+    background: #3a2a21;
+    color: transparent;
+    cursor: pointer;
+  }
+
+  .discord-message-text .md-spoiler.revealed {
+    background: rgba(240, 160, 116, 0.12);
+    color: inherit;
+  }
+
+  .discord-media-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.45rem;
+  }
+
+  .discord-media-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.22rem 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.35rem;
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.66rem;
+  }
+
+  .discord-media-chip:hover {
+    border-color: var(--terracotta);
+    color: var(--text);
+  }
+
+  .discord-message-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.28rem;
+    margin-top: 0.42rem;
+    opacity: 0.62;
+    transition: opacity 0.15s ease;
+  }
+
+  .discord-message:hover .discord-message-actions,
+  .discord-message-actions:focus-within {
+    opacity: 1;
+  }
+
+  .message-action-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 1.85rem;
+    height: 1.65rem;
+    padding: 0;
+    border: 1px solid rgba(247, 224, 198, 0.09);
+    border-radius: 0.35rem;
+    background: rgba(255, 240, 224, 0.035);
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .message-action-btn:hover {
+    border-color: rgba(240, 160, 116, 0.35);
+    background: rgba(240, 160, 116, 0.12);
+    color: #ffe0c7;
+  }
+
+  .message-action-btn:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
+
+  .message-action-btn svg {
+    width: 0.95rem;
+    height: 0.95rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .discord-action-result {
+    margin-top: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid rgba(240, 160, 116, 0.18);
+    border-left: 2px solid var(--terracotta);
+    border-radius: 0.45rem;
+    background: rgba(15, 11, 9, 0.56);
+    color: var(--muted);
+    font-size: 0.76rem;
+    line-height: 1.55;
+  }
+
+  .discord-action-result[hidden] {
+    display: none;
+  }
+
+  .action-result-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.45rem;
+    color: var(--text);
+    font-size: 0.76rem;
+    font-weight: 700;
+  }
+
+  .action-result-sub {
+    margin: 0.35rem 0 0;
+    color: var(--muted);
+  }
+
+  .action-result-block {
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 0.6rem;
+    border-radius: 0.35rem;
+    background: rgba(255, 240, 224, 0.04);
+    color: var(--text);
+    font-size: 0.83rem;
+  }
+
+  .action-result-list {
+    margin: 0.35rem 0 0;
+    padding-left: 1.05rem;
+  }
+
+  .action-result-list li {
+    margin: 0.18rem 0;
+  }
+
+  .action-result-criteria {
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr) 2rem;
+    gap: 0.4rem;
+    align-items: center;
+    margin-top: 0.35rem;
+    font-size: 0.66rem;
+  }
+
+  .action-result-track {
+    height: 0.32rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(247, 224, 198, 0.09);
+  }
+
+  .action-result-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--terracotta), var(--honey));
+  }
+
+  .discord-composer {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.55rem;
+    padding: 0.75rem 0.9rem 0.85rem;
+    border-top: 1px solid rgba(247, 224, 198, 0.08);
+    background: #181310;
+  }
+
+  .composer-side-select {
+    max-width: 9.5rem;
+    height: 2.55rem;
+    padding: 0 0.55rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    background: #201813;
+    color: var(--muted);
+    font-family: var(--font-body);
+    font-size: 0.7rem;
+  }
+
+  .composer-input {
+    flex: 1;
+    min-height: 2.55rem;
+    max-height: 9rem;
+    resize: none;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--line);
+    border-radius: 0.55rem;
+    background: #221a16;
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: 0.86rem;
+    line-height: 1.45;
+  }
+
+  .composer-input:focus {
+    outline: none;
+    border-color: rgba(240, 160, 116, 0.4);
+  }
+
+  .discord-send-btn {
+    display: grid;
+    place-items: center;
+    width: 2.55rem;
+    height: 2.55rem;
+    padding: 0;
+    border: 1px solid rgba(240, 160, 116, 0.35);
+    border-radius: 0.55rem;
+    background: linear-gradient(145deg, rgba(240, 160, 116, 0.3), rgba(233, 193, 124, 0.16));
+    color: #ffe3cc;
+    cursor: pointer;
+  }
+
+  .discord-send-btn:hover {
+    background: linear-gradient(145deg, rgba(240, 160, 116, 0.45), rgba(233, 193, 124, 0.24));
+  }
+
+  .discord-send-btn svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .discord-empty {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    min-height: 18rem;
+    padding: 2rem;
+    color: var(--faint);
+    font-size: 0.82rem;
+    text-align: center;
+    line-height: 1.6;
+  }
+
+  @media (max-width: 900px) {
+    .discord-shell {
+      grid-template-columns: 1fr;
+      height: calc(100vh - 7.5rem);
+      height: calc(100dvh - 7.5rem);
+      min-height: 0;
+    }
+
+    .discord-channels {
+      flex-direction: row;
+      align-items: center;
+      gap: 0.2rem;
+      padding: 0.55rem;
+      border-right: 0;
+      border-bottom: 1px solid rgba(247, 224, 198, 0.08);
+      overflow-x: auto;
+    }
+
+    .discord-guild-name,
+    .discord-channel-label {
+      display: none;
+    }
+
+    .discord-channel-item {
+      width: auto;
+      white-space: nowrap;
+    }
+
+    .discord-chat {
+      min-height: 32rem;
+    }
+
+    .discord-messages {
+      max-height: 60vh;
+    }
+  }
+</style>
+
+<main class="page-shell mirror-page-shell" data-guild-id="{{ selected_guild.id if selected_guild else '' }}" data-feedback-enabled="{{ 'true' if feedback_enabled else 'false' }}" data-initial-side="{{ side }}" id="mirrorPage">
+  {% if status == "sent" %}
+  <div class="mirror-toast">Message mirrored to Discord.</div>
+  {% endif %}
+  {% if errors %}
+  <div class="mirror-toast error">
+    {% for error in errors %}
+    <p style="margin:0.15rem 0;">{{ error }}</p>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if not guilds %}
+  <div class="panel">
+    <div class="empty-state">No guilds are available for this Discord account.</div>
+  </div>
+  {% else %}
+  <div class="discord-shell">
+    <aside class="discord-channels" aria-label="Mirror channels">
+      <div class="discord-guild-name">
+        {{ selected_guild.name if selected_guild else "No guild selected" }}
+      </div>
+      <p class="discord-channel-label">Text channels</p>
+      <button type="button" class="discord-channel-item {% if side == 'source' %}active{% endif %}" data-channel-filter="source">
+        <span class="hash">#</span>
+        <span>{{ source_channel_name or "source" }}</span>
+        <span class="lang">{{ settings.source_lang }}</span>
+      </button>
+      <button type="button" class="discord-channel-item {% if side == 'mirror' %}active{% endif %}" data-channel-filter="mirror">
+        <span class="hash">#</span>
+        <span>{{ mirror_channel_name or "mirror" }}</span>
+        <span class="lang">{{ settings.mirror_lang }}</span>
+      </button>
+    </aside>
+
+    <section class="discord-chat">
+      <header class="discord-chat-head">
+        <div class="discord-chat-title">
+          <span class="hash">#</span>
+          <strong id="chatTitle">{{ source_channel_name if side == 'source' else mirror_channel_name }}</strong>
+          <span class="discord-chat-topic">
+            {% if configured %}
+            {{ source_channel_name }} ↔ {{ mirror_channel_name }} · goal: {{ target_level }}
+            {% else %}
+            Mirror pair not configured
+            {% endif %}
+          </span>
+        </div>
+        <form method="get" class="discord-guild-switch">
+          <select name="guild_id" onchange="this.form.submit()" aria-label="Guild">
+            {% for guild in guilds %}
+            <option value="{{ guild.id }}" {% if selected_guild and selected_guild.id == guild.id %}selected{% endif %}>{{ guild.name }}</option>
+            {% endfor %}
+          </select>
+        </form>
+      </header>
+
+      <div class="discord-messages" id="chatMessages">
+        {% if not configured %}
+        <div class="discord-empty">
+          This guild does not have a complete mirror pair yet. Set both channels, languages, and providers in
+          <a href="/dashboard/translation" style="color:var(--terracotta);">Translation settings</a>.
+        </div>
+        {% else %}
+        {% for entry in transcript %}
+        <article class="discord-message {% if entry.side != side %}hidden-by-filter{% endif %}" data-side="{{ entry.side }}" data-message-id="{{ entry.id }}" data-content="{{ entry.content }}">
+          <div class="discord-avatar side-{{ entry.side }}">{{ entry.author[:1]|upper }}</div>
+          <div class="discord-message-main">
+            <div class="discord-message-head">
+              <span class="discord-author">{{ entry.author }}</span>
+              <span class="discord-side-tag">#{{ source_channel_name if entry.side == 'source' else mirror_channel_name }} · {{ entry.language }}</span>
+              {% if entry.time_label %}<span class="discord-time">{{ entry.time_label }}</span>{% endif %}
+              {% if entry.discord_url %}
+              <a class="discord-jump" href="{{ entry.discord_url }}" target="_blank" rel="noopener noreferrer">Discord ↗</a>
+              {% endif %}
+            </div>
+            {% if entry.content %}
+            <div class="discord-message-text">{% for part in entry.content_parts %}{% if part.kind == 'link' %}<a href="{{ part.href }}" target="_blank" rel="noopener noreferrer">{{ part.text }}</a>{% else %}{{ part.text }}{% endif %}{% endfor %}</div>
+            {% endif %}
+            {% if entry.media %}
+            <div class="discord-media-row">
+              {% for item in entry.media %}
+              <a class="discord-media-chip" href="{{ item.href or entry.discord_url or '#' }}" target="_blank" rel="noopener noreferrer">{{ item.label }}: {{ item.name }} ↗</a>
+              {% endfor %}
+            </div>
+            {% endif %}
+            <div class="discord-message-actions">
+              <button type="button" class="message-action-btn" data-action="feedback" title="Feedback" aria-label="Feedback">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2v-7a8 8 0 1 1 18-3Z"></path><path d="M8 11h8"></path><path d="M8 15h5"></path></svg>
+              </button>
+              <button type="button" class="message-action-btn" data-action="suggestion" title="Sentence suggestion" aria-label="Sentence suggestion">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3Z"></path><path d="m19 14 .8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"></path><path d="m5 15 .7 1.8L7.5 17.5l-1.8.7L5 20l-.7-1.8L2.5 17.5l1.8-.7L5 15Z"></path></svg>
+              </button>
+              <button type="button" class="message-action-btn" data-action="translation" title="Translation" aria-label="Translation">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3.5 12h17"></path><path d="M12 3a14 14 0 0 1 0 18"></path><path d="M12 3a14 14 0 0 0 0 18"></path></svg>
+              </button>
+            </div>
+            <div class="discord-action-result" hidden></div>
+          </div>
+        </article>
+        {% else %}
+        <div class="discord-empty">
+          No messages in this mirror pair yet. Say something below to start the conversation.
+        </div>
+        {% endfor %}
+        {% endif %}
+      </div>
+
+      {% if configured %}
+      <form method="post" class="discord-composer" id="mirrorComposer">
+        <input type="hidden" name="guild_id" value="{{ selected_guild.id }}">
+        <input type="hidden" name="action" value="send">
+        <select name="side" id="composerSide" class="composer-side-select" aria-label="Send to channel">
+          <option value="mirror" {% if side == 'mirror' %}selected{% endif %}>#{{ mirror_channel_name }} · {{ settings.mirror_lang }}</option>
+          <option value="source" {% if side == 'source' %}selected{% endif %}>#{{ source_channel_name }} · {{ settings.source_lang }}</option>
+        </select>
+        <textarea name="text" id="composerInput" class="composer-input" rows="1" maxlength="1500" placeholder="Message #{{ mirror_channel_name if side == 'mirror' else source_channel_name }}">{{ draft }}</textarea>
+        <button type="submit" class="discord-send-btn" title="Send" aria-label="Send message">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-6 16-3-6-7-2Z"></path></svg>
+        </button>
+      </form>
+      {% endif %}
+    </section>
+  </div>
+  {% endif %}
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+<script>
+(() => {
+  const page = document.getElementById("mirrorPage");
+  if (!page) return;
+  const guildId = page.dataset.guildId;
+  const feedbackEnabled = page.dataset.feedbackEnabled === "true";
+  const messages = document.getElementById("chatMessages");
+  const chatTitle = document.getElementById("chatTitle");
+  const composerSide = document.getElementById("composerSide");
+  const composerInput = document.getElementById("composerInput");
+  const composer = document.getElementById("mirrorComposer");
+  const initialSide = page.dataset.initialSide === "source" ? "source" : "mirror";
+  const channelNames = {
+    source: {{ (source_channel_name or "source")|tojson }},
+    mirror: {{ (mirror_channel_name or "mirror")|tojson }},
+  };
+  let currentSide = initialSide;
+  const renderedMessageIds = new Set();
+  document.querySelectorAll(".discord-message").forEach((message) => {
+    if (message.dataset.messageId) renderedMessageIds.add(message.dataset.messageId);
+  });
+  const ACTION_ICONS = {
+    feedback: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2v-7a8 8 0 1 1 18-3Z"></path><path d="M8 11h8"></path><path d="M8 15h5"></path></svg>',
+    suggestion: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3Z"></path><path d="m19 14 .8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"></path><path d="m5 15 .7 1.8L7.5 17.5l-1.8.7L5 20l-.7-1.8L2.5 17.5l1.8-.7L5 15Z"></path></svg>',
+    translation: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3.5 12h17"></path><path d="M12 3a14 14 0 0 1 0 18"></path><path d="M12 3a14 14 0 0 0 0 18"></path></svg>',
+  };
+
+  function scrollToLatest() {
+    if (messages) messages.scrollTop = messages.scrollHeight;
+  }
+
+  function showToast(message, isError = false) {
+    let toast = document.getElementById("mirrorDynamicToast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "mirrorDynamicToast";
+      document.body.appendChild(toast);
+    }
+    toast.className = isError ? "mirror-toast error" : "mirror-toast";
+    toast.textContent = message;
+    toast.style.display = "block";
+    window.clearTimeout(toast._timer);
+    toast._timer = window.setTimeout(() => {
+      toast.style.display = "none";
+    }, 3500);
+  }
+
+  function setChannelFilter(side) {
+    const activeSide = side === "source" ? "source" : "mirror";
+    currentSide = activeSide;
+    document.querySelectorAll(".discord-channel-item").forEach((item) => {
+      item.classList.toggle("active", item.dataset.channelFilter === activeSide);
+    });
+    document.querySelectorAll(".discord-message").forEach((message) => {
+      message.classList.toggle("hidden-by-filter", message.dataset.side !== activeSide);
+    });
+    if (chatTitle) chatTitle.textContent = channelNames[activeSide];
+    if (composerSide) {
+      composerSide.value = activeSide;
+      if (composerInput) {
+        const label = composerSide.options[composerSide.selectedIndex].text;
+        composerInput.placeholder = `Message ${label}`;
+      }
+    }
+    scrollToLatest();
+  }
+
+  setChannelFilter(initialSide);
+
+  document.querySelectorAll(".discord-channel-item").forEach((item) => {
+    item.addEventListener("click", () => setChannelFilter(item.dataset.channelFilter));
+  });
+
+  if (composerSide && composerInput) {
+    composerSide.addEventListener("change", () => {
+      const label = composerSide.options[composerSide.selectedIndex].text;
+      composerInput.placeholder = `Message ${label}`;
+    });
+  }
+
+  if (composer && composerInput) {
+    composerInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        const sendButton = composer.querySelector(".discord-send-btn");
+        if (sendButton) {
+          sendButton.click();
+        } else if (typeof composer.requestSubmit === "function") {
+          composer.requestSubmit();
+        } else {
+          composer.submit();
+        }
+      }
+    });
+    composerInput.addEventListener("input", () => {
+      composerInput.style.height = "auto";
+      composerInput.style.height = Math.min(composerInput.scrollHeight, 144) + "px";
+    });
+    composer.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = composerInput.value.trim();
+      if (!text) {
+        showToast("Write a sentence before sending.", true);
+        return;
+      }
+      const side = composerSide ? composerSide.value : currentSide;
+      const sendButton = composer.querySelector(".discord-send-btn");
+      const previousText = composerInput.value;
+      composerInput.value = "";
+      composerInput.style.height = "auto";
+      composerInput.focus();
+      if (sendButton) sendButton.disabled = true;
+      try {
+        const response = await fetch("/dashboard/mirror/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ guild_id: guildId, side, text }),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          if (!composerInput.value) {
+            composerInput.value = previousText;
+          }
+          showToast(data.error || "Could not send message.", true);
+          return;
+        }
+        if (side !== currentSide) setChannelFilter(side);
+        appendEntries(data.entries || []);
+        showToast("Message mirrored to Discord.");
+      } catch (error) {
+        if (!composerInput.value) {
+          composerInput.value = previousText;
+        }
+        showToast("Could not send message right now.", true);
+      } finally {
+        if (sendButton) sendButton.disabled = false;
+      }
+    });
+  }
+
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  const MD_INLINE = [
+    {
+      re: /\\([\\`*_{}\[\]()#+\-.!~|>])/,
+      render: (match, parent) => parent.appendChild(document.createTextNode(match[1])),
+    },
+    {
+      re: /`([^`\n]+)`/,
+      render: (match, parent) => {
+        const code = make("code", "md-inline-code");
+        code.textContent = match[1];
+        parent.appendChild(code);
+      },
+    },
+    {
+      re: /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/,
+      render: (match, parent) => {
+        const link = make("a");
+        link.href = match[2];
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        renderInline(link, match[1]);
+        parent.appendChild(link);
+      },
+    },
+    {
+      re: /<(https?:\/\/[^>\s]+)>/,
+      render: (match, parent) => appendLink(parent, match[1], match[1]),
+    },
+    {
+      re: /\*\*(?=\S)([\s\S]*?\S)\*\*/,
+      render: (match, parent) => {
+        const node = make("strong");
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /(?<![\w_])__(?=\S)([\s\S]*?\S)__(?![\w_])/,
+      render: (match, parent) => {
+        const node = make("u");
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /~~(?=\S)([\s\S]*?\S)~~/,
+      render: (match, parent) => {
+        const node = make("s");
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /\|\|(?=\S)([\s\S]*?\S)\|\|/,
+      render: (match, parent) => {
+        const node = make("span", "md-spoiler");
+        node.title = "Click to reveal spoiler";
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /(?<!\*)\*(?!\*)(?=\S)([^*\n]*?\S)\*(?!\*)/,
+      render: (match, parent) => {
+        const node = make("em");
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /(?<![\w_])_(?!_)(?=\S)([^_\n]*?\S)_(?![\w_])/,
+      render: (match, parent) => {
+        const node = make("em");
+        renderInline(node, match[1]);
+        parent.appendChild(node);
+      },
+    },
+    {
+      re: /https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]]|www\.[^\s<>]*[^\s<>.,;:!?)\]]/,
+      render: (match, parent) => {
+        const raw = match[0];
+        const href = raw.toLowerCase().startsWith("www.") ? `https://${raw}` : raw;
+        appendLink(parent, href, raw);
+      },
+    },
+  ];
+
+  function appendLink(parent, href, label) {
+    const link = make("a", "", label);
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    parent.appendChild(link);
+  }
+
+  function renderInline(parent, text) {
+    let remaining = String(text || "");
+    while (remaining) {
+      let best = null;
+      let bestMatch = null;
+      let bestIndex = Infinity;
+      for (const token of MD_INLINE) {
+        const match = token.re.exec(remaining);
+        if (match && match.index < bestIndex) {
+          best = token;
+          bestMatch = match;
+          bestIndex = match.index;
+        }
+      }
+      if (!best || !bestMatch) {
+        parent.appendChild(document.createTextNode(remaining));
+        break;
+      }
+      if (bestIndex > 0) {
+        parent.appendChild(document.createTextNode(remaining.slice(0, bestIndex)));
+      }
+      best.render(bestMatch, parent);
+      remaining = remaining.slice(bestIndex + bestMatch[0].length);
+    }
+  }
+
+  function renderMarkdown(container, text) {
+    container.textContent = "";
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let index = 0;
+    const buffer = [];
+    const flushBuffer = () => {
+      if (!buffer.length) return;
+      renderInline(container, buffer.join("\n"));
+      buffer.length = 0;
+    };
+    while (index < lines.length) {
+      const line = lines[index];
+      if (/^```/.test(line)) {
+        flushBuffer();
+        const language = line.slice(3).trim();
+        const codeLines = [];
+        index += 1;
+        while (index < lines.length && !/^```/.test(lines[index])) {
+          codeLines.push(lines[index]);
+          index += 1;
+        }
+        if (index < lines.length) index += 1;
+        const pre = make("pre", "md-code-block");
+        const code = make("code");
+        if (language) code.dataset.language = language;
+        code.textContent = codeLines.join("\n");
+        pre.appendChild(code);
+        container.appendChild(pre);
+        continue;
+      }
+      if (line.startsWith(">>> ")) {
+        flushBuffer();
+        const quote = make("blockquote");
+        renderInline(quote, [line.slice(4), ...lines.slice(index + 1)].join("\n"));
+        container.appendChild(quote);
+        break;
+      }
+      if (line === ">" || line.startsWith("> ")) {
+        flushBuffer();
+        const quoteLines = [];
+        while (
+          index < lines.length &&
+          (lines[index] === ">" || lines[index].startsWith("> "))
+        ) {
+          quoteLines.push(lines[index] === ">" ? "" : lines[index].slice(2));
+          index += 1;
+        }
+        const quote = make("blockquote");
+        renderInline(quote, quoteLines.join("\n"));
+        container.appendChild(quote);
+        continue;
+      }
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) {
+        flushBuffer();
+        const node = make(`h${heading[1].length}`, "md-heading");
+        renderInline(node, heading[2]);
+        container.appendChild(node);
+        index += 1;
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(line)) {
+        flushBuffer();
+        const list = make("ul", "md-list");
+        while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+          const item = make("li");
+          renderInline(item, lines[index].replace(/^\s*[-*]\s+/, ""));
+          list.appendChild(item);
+          index += 1;
+        }
+        container.appendChild(list);
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(line)) {
+        flushBuffer();
+        const list = make("ol", "md-list");
+        while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+          const item = make("li");
+          renderInline(item, lines[index].replace(/^\s*\d+\.\s+/, ""));
+          list.appendChild(item);
+          index += 1;
+        }
+        container.appendChild(list);
+        continue;
+      }
+      buffer.push(line);
+      index += 1;
+    }
+    flushBuffer();
+  }
+
+  function createActionButton(action, label) {
+    const button = make("button", "message-action-btn");
+    button.type = "button";
+    button.dataset.action = action;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = ACTION_ICONS[action] || "";
+    return button;
+  }
+
+  function createMessageElement(entry) {
+    const article = make(
+      "article",
+      `discord-message${entry.side === currentSide ? "" : " hidden-by-filter"}`
+    );
+    article.dataset.side = entry.side;
+    article.dataset.messageId = entry.id || "";
+    article.dataset.content = entry.content || "";
+    const avatar = make(
+      "div",
+      `discord-avatar side-${entry.side}`,
+      (entry.author || "?").slice(0, 1).toUpperCase()
+    );
+    const main = make("div", "discord-message-main");
+    const head = make("div", "discord-message-head");
+    head.appendChild(make("span", "discord-author", entry.author));
+    head.appendChild(
+      make(
+        "span",
+        "discord-side-tag",
+        `#${channelNames[entry.side]} · ${entry.language}`
+      )
+    );
+    if (entry.time_label) {
+      head.appendChild(make("span", "discord-time", entry.time_label));
+    }
+    if (entry.discord_url) {
+      const jump = make("a", "discord-jump", "Discord ↗");
+      jump.href = entry.discord_url;
+      jump.target = "_blank";
+      jump.rel = "noopener noreferrer";
+      head.appendChild(jump);
+    }
+    main.appendChild(head);
+    if (entry.content) {
+      const text = make("div", "discord-message-text");
+      renderMarkdown(text, entry.content);
+      main.appendChild(text);
+    }
+    if (entry.media && entry.media.length) {
+      const row = make("div", "discord-media-row");
+      entry.media.forEach((item) => {
+        const chip = make("a", "discord-media-chip", `${item.label}: ${item.name} ↗`);
+        chip.href = item.href || entry.discord_url || "#";
+        chip.target = "_blank";
+        chip.rel = "noopener noreferrer";
+        row.appendChild(chip);
+      });
+      main.appendChild(row);
+    }
+    const actions = make("div", "discord-message-actions");
+    actions.appendChild(createActionButton("feedback", "Feedback"));
+    actions.appendChild(createActionButton("suggestion", "Sentence suggestion"));
+    actions.appendChild(createActionButton("translation", "Translation"));
+    main.appendChild(actions);
+    const resultBox = make("div", "discord-action-result");
+    resultBox.hidden = true;
+    main.appendChild(resultBox);
+    article.appendChild(avatar);
+    article.appendChild(main);
+    return article;
+  }
+
+  function appendEntries(entries) {
+    if (!messages || !entries.length) return;
+    const newEntries = [];
+    entries.forEach((entry) => {
+      const id = String(entry.id || "");
+      if (id && renderedMessageIds.has(id)) return;
+      if (id) renderedMessageIds.add(id);
+      newEntries.push(entry);
+    });
+    if (!newEntries.length) return;
+    const empty = messages.querySelector(".discord-empty");
+    if (empty) empty.remove();
+    newEntries.forEach((entry) => messages.appendChild(createMessageElement(entry)));
+    if (newEntries.some((entry) => entry.side === currentSide)) {
+      scrollToLatest();
+    }
+  }
+
+  function addList(parent, items) {
+    if (!items || !items.length) return;
+    const list = make("ul", "action-result-list");
+    items.forEach((item) => list.appendChild(make("li", "", item)));
+    parent.appendChild(list);
+  }
+
+  function renderFeedback(container, data) {
+    const head = make("div", "action-result-head");
+    head.appendChild(
+      make(
+        "span",
+        "",
+        `Feedback · ${data.score}/100 · ${data.estimated_level || "—"} · goal ${data.target_level}`
+      )
+    );
+    container.appendChild(head);
+    if (data.summary) container.appendChild(make("p", "action-result-sub", data.summary));
+    if (data.strengths && data.strengths.length) {
+      const p = make("p", "action-result-sub");
+      p.appendChild(make("strong", "", "Strengths: "));
+      p.appendChild(document.createTextNode(data.strengths.join("; ")));
+      container.appendChild(p);
+    }
+    if (data.criteria && Object.keys(data.criteria).length) {
+      const wrap = make("div", "");
+      Object.entries(data.criteria).forEach(([key, value]) => {
+        const row = make("div", "action-result-criteria");
+        row.appendChild(make("span", "", key.replace(/_/g, " ")));
+        const track = make("div", "action-result-track");
+        const fill = make("div", "action-result-fill");
+        fill.style.width = `${Math.max(0, Math.min(100, value))}%`;
+        track.appendChild(fill);
+        row.appendChild(track);
+        row.appendChild(make("span", "", String(value)));
+        wrap.appendChild(row);
+      });
+      container.appendChild(wrap);
+    }
+    if (data.issues && data.issues.length) {
+      const list = make("ul", "action-result-list");
+      data.issues.forEach((issue) => {
+        const item = make("li", "");
+        item.appendChild(make("strong", "", `[${issue.issue_type}] `));
+        item.appendChild(document.createTextNode(issue.message));
+        if (issue.suggestions && issue.suggestions.length) {
+          item.appendChild(document.createTextNode(` Suggestion: ${issue.suggestions[0]}`));
+        }
+        if (issue.improvement) {
+          item.appendChild(document.createTextNode(` Improvement: ${issue.improvement}`));
+        }
+        list.appendChild(item);
+      });
+      container.appendChild(list);
+    }
+    if (data.recommendation) {
+      container.appendChild(make("div", "action-result-block", data.recommendation));
+    }
+    if (data.notes && data.notes.length) {
+      addList(container, data.notes);
+    }
+    if (data.next_step) {
+      const p = make("p", "action-result-sub");
+      p.appendChild(make("strong", "", "Next step: "));
+      p.appendChild(document.createTextNode(data.next_step));
+      container.appendChild(p);
+    }
+  }
+
+  function renderSuggestion(container, data) {
+    const head = make("div", "action-result-head");
+    head.appendChild(make("span", "", `Sentence suggestion · goal ${data.target_level}`));
+    container.appendChild(head);
+    container.appendChild(make("div", "action-result-block", data.text));
+    addList(container, data.notes);
+  }
+
+  function renderTranslation(container, data) {
+    const head = make("div", "action-result-head");
+    head.appendChild(make("span", "", `Translation · ${data.source} → ${data.target}`));
+    head.appendChild(make("span", "", data.cache_hit ? "cached" : data.provider));
+    container.appendChild(head);
+    container.appendChild(make("div", "action-result-block", data.text));
+  }
+
+  async function runAction(button) {
+    const article = button.closest(".discord-message");
+    if (!article) return;
+    const action = button.dataset.action;
+    const resultBox = article.querySelector(".discord-action-result");
+    if (!resultBox) return;
+    if ((action === "feedback" || action === "suggestion") && !feedbackEnabled) {
+      resultBox.hidden = false;
+      resultBox.textContent = "Writing feedback is disabled.";
+      return;
+    }
+    resultBox.hidden = false;
+    resultBox.textContent = "Thinking…";
+    article.querySelectorAll(".message-action-btn").forEach((btn) => (btn.disabled = true));
+    try {
+      const response = await fetch("/dashboard/mirror/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          guild_id: guildId,
+          side: article.dataset.side,
+          action,
+          text: article.dataset.content || "",
+        }),
+      });
+      const data = await response.json();
+      resultBox.textContent = "";
+      if (!response.ok || !data.ok) {
+        resultBox.textContent = data.error || "Action failed.";
+        return;
+      }
+      if (action === "feedback") renderFeedback(resultBox, data.feedback);
+      else if (action === "suggestion") renderSuggestion(resultBox, data.suggestion);
+      else renderTranslation(resultBox, data.translation);
+    } catch (error) {
+      resultBox.textContent = "Action failed. Try again shortly.";
+    } finally {
+      article.querySelectorAll(".message-action-btn").forEach((btn) => (btn.disabled = false));
+    }
+  }
+
+  document.querySelectorAll(".discord-message").forEach((article) => {
+    const text = article.querySelector(".discord-message-text");
+    if (text && article.dataset.content) {
+      renderMarkdown(text, article.dataset.content);
+    }
+  });
+
+  if (messages) {
+    messages.addEventListener("click", (event) => {
+      const spoiler = event.target.closest(".md-spoiler");
+      if (spoiler) {
+        spoiler.classList.toggle("revealed");
+        return;
+      }
+      const button = event.target.closest(".message-action-btn");
+      if (button) runAction(button);
+    });
+  }
+
+  if (guildId && typeof io === "function") {
+    const mirrorSocket = io();
+    mirrorSocket.on("connect", () => {
+      mirrorSocket.emit("mirror_join", { guild_id: guildId });
+    });
+    mirrorSocket.on("mirror_message", (data) => {
+      if (!data || String(data.guild_id) !== String(guildId)) return;
+      appendEntries(data.entries || []);
+    });
+  }
+})();
+</script>
+{% endblock %}

@@ -2,8 +2,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass, field
-from typing import Iterable, Optional, Protocol, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, Iterable, Optional, Protocol, Tuple
 
 import requests
 
@@ -21,6 +21,16 @@ from bot.core.llm import (
 
 
 log = logging.getLogger(__name__)
+
+DEFAULT_TARGET_LEVEL = "Fluent"
+CEFR_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
+COACHING_CRITERIA = (
+    "grammar",
+    "vocabulary",
+    "sentence_variety",
+    "cohesion",
+    "accuracy",
+)
 
 
 class WritingFeedbackError(Exception):
@@ -46,6 +56,11 @@ class WritingFeedbackIssue:
     message: str
     issue_type: str = "grammar"
     suggestions: Tuple[str, ...] = ()
+    b2_move: str = ""
+
+    @property
+    def improvement(self) -> str:
+        return self.b2_move
 
 
 @dataclass(frozen=True)
@@ -53,6 +68,7 @@ class WritingFeedbackRequest:
     text: str
     language: str
     context: dict = field(default_factory=dict)
+    target_level: str = DEFAULT_TARGET_LEVEL
 
 
 @dataclass(frozen=True)
@@ -65,10 +81,20 @@ class WritingFeedbackResult:
     recommendation: Optional[str] = None
     rewrite_notes: Tuple[str, ...] = ()
     llm_rewrite: bool = False
+    target_level: str = DEFAULT_TARGET_LEVEL
+    estimated_level: str = ""
+    summary: str = ""
+    strengths: Tuple[str, ...] = ()
+    criteria: Dict[str, int] = field(default_factory=dict)
+    next_step: str = ""
 
     @property
     def needs_feedback(self) -> bool:
         return bool(self.issues)
+
+    @property
+    def level_gap(self) -> str:
+        return f"{self.estimated_level or level_for_score(self.score)} -> {self.target_level}"
 
 
 @dataclass(frozen=True)
@@ -80,6 +106,7 @@ class WritingRewriteRequest:
     conversation_context: Tuple[str, ...] = ()
     include_notes: bool = False
     extra_instructions: str = ""
+    target_level: str = DEFAULT_TARGET_LEVEL
 
 
 @dataclass(frozen=True)
@@ -116,12 +143,14 @@ class WritingFeedbackService:
         score_threshold: int = 75,
         recommend_threshold: int = 45,
         auto_rewrite_threshold: int = 25,
+        target_level: str = DEFAULT_TARGET_LEVEL,
     ):
         self.providers = list(providers)
         self.rewrite_provider = rewrite_provider
         self.score_threshold = _clamp_score(score_threshold)
         self.recommend_threshold = _clamp_score(recommend_threshold)
         self.auto_rewrite_threshold = _clamp_score(auto_rewrite_threshold)
+        self.target_level = normalize_target_level(target_level)
 
     async def check(
         self, request: WritingFeedbackRequest
@@ -133,9 +162,10 @@ class WritingFeedbackService:
         if result.score > self.score_threshold:
             return None
 
-        auto_rewrite_threshold = _clamp_score(
-            request.context.get("auto_rewrite_threshold", self.auto_rewrite_threshold)
-        )
+        raw_auto_threshold = request.context.get("auto_rewrite_threshold")
+        if raw_auto_threshold is None:
+            raw_auto_threshold = self.auto_rewrite_threshold
+        auto_rewrite_threshold = _clamp_score(raw_auto_threshold)
         auto_rewrite_enabled = bool(
             request.context.get("auto_rewrite_enabled", True)
         )
@@ -143,18 +173,59 @@ class WritingFeedbackService:
             return await self.assess(request, force_rewrite=True)
 
         if result.score > self.recommend_threshold:
-            return WritingFeedbackResult(
-                score=result.score,
-                language=result.language,
-                source_text=result.source_text,
-                provider=result.provider,
-                issues=result.issues,
+            return replace(
+                result,
                 recommendation=None,
                 rewrite_notes=(),
                 llm_rewrite=False,
             )
 
         return result
+
+    async def suggest(
+        self,
+        request: WritingFeedbackRequest,
+    ) -> Optional[WritingFeedbackResult]:
+        """Return a suggested more fluent sentence using one rewrite call."""
+        text = request.text.strip()
+        if not text:
+            return None
+        language = request.language.strip().casefold()
+        target_level = normalize_target_level(
+            request.target_level
+            or (request.context or {}).get("target_level")
+            or self.target_level
+        )
+        if self.rewrite_provider is None:
+            result = await self.assess(request)
+            if result is None or not result.recommendation:
+                return None
+            return result
+        base_result = WritingFeedbackResult(
+            score=0,
+            language=language,
+            source_text=text,
+            provider=self.rewrite_provider.name,
+            target_level=target_level,
+        )
+        rewrite = await self._rewrite(
+            base_result,
+            request.context or {},
+            include_notes=True,
+        )
+        if not rewrite.recommendation or rewrite.recommendation.strip() == text:
+            return None
+        return WritingFeedbackResult(
+            score=0,
+            language=language,
+            source_text=text,
+            provider=self.rewrite_provider.name,
+            recommendation=rewrite.recommendation,
+            rewrite_notes=tuple(rewrite.notes),
+            llm_rewrite=True,
+            target_level=target_level,
+            summary="Suggested more fluent wording.",
+        )
 
     async def assess(
         self,
@@ -170,6 +241,11 @@ class WritingFeedbackService:
             text=text,
             language=request.language.strip().casefold(),
             context=request.context or {},
+            target_level=normalize_target_level(
+                request.target_level
+                or (request.context or {}).get("target_level")
+                or self.target_level
+            ),
         )
         provider = self._select_provider(normalized_request.language)
         result = await asyncio.to_thread(provider.check_sync, normalized_request)
@@ -193,12 +269,8 @@ class WritingFeedbackService:
             or rewrite_notes != result.rewrite_notes
             or llm_rewrite != result.llm_rewrite
         ):
-            return WritingFeedbackResult(
-                score=result.score,
-                language=result.language,
-                source_text=result.source_text,
-                provider=result.provider,
-                issues=result.issues,
+            return replace(
+                result,
                 recommendation=recommendation,
                 rewrite_notes=rewrite_notes,
                 llm_rewrite=llm_rewrite,
@@ -233,6 +305,7 @@ class WritingFeedbackService:
             conversation_context=tuple(context.get("conversation_context") or ()),
             include_notes=include_notes,
             extra_instructions=str(context.get("llm_extra_instructions") or ""),
+            target_level=result.target_level or self.target_level,
         )
 
         try:
@@ -292,6 +365,19 @@ class GrammalecteWritingFeedbackProvider:
             provider=self.name,
             issues=issues,
             recommendation=recommendation,
+            target_level=request.target_level,
+            estimated_level=level_for_score(score),
+            summary=(
+                "Rule-based check complete; focus on the listed corrections "
+                f"to make the sentence clearer and more fluent ({request.target_level})."
+            ),
+            strengths=("Meaning is understandable from the original sentence.",)
+            if score >= 45
+            else (),
+            criteria=derived_criteria(score),
+            next_step=(
+                "Rewrite the sentence once using a connector or a more precise verb."
+            ),
         )
 
     def _load_engine(self):
@@ -326,11 +412,13 @@ class LLMWritingFeedbackProvider:
     """LLM-backed grammar checker compatible with any OpenAI-compatible API."""
 
     DEFAULT_SYSTEM_PROMPT = (
-        "You are a careful writing coach and grammar checker. Return only JSON. "
-        "Analyze the text in the requested language. Do not translate it to English. "
-        "Find grammar, spelling, accent, punctuation, agreement, and naturalness "
-        "issues. Preserve meaning, names, links, emojis, tone, and Discord-style "
-        "casualness. Only report real issues."
+        "You are a language coach focused on fluent, natural sentence production. "
+        "Return only JSON. Analyze the text in the requested language and do not "
+        "translate it to English. Judge how clearly and naturally the sentence "
+        "communicates through grammatical control, vocabulary range, sentence "
+        "variety, cohesion, and accuracy. Preserve meaning, names, links, emojis, "
+        "tone, and Discord-style casualness. Only report real issues and concrete "
+        "improvements."
     )
 
     def __init__(
@@ -382,21 +470,34 @@ class LLMWritingFeedbackProvider:
 
     @staticmethod
     def user_prompt(request: WritingFeedbackRequest) -> str:
+        target_level = normalize_target_level(request.target_level)
         return (
             f"Language: {request.language}\n"
+            f"Goal: {target_level}\n"
             f"Text to check:\n{request.text}\n\n"
-            "Check grammar, spelling, accents, punctuation, agreement, and "
-            "naturalness without changing the meaning.\n"
+            "Assess this sentence for fluent, natural sentence production. "
+            "Prioritize meaning, grammar control, vocabulary precision, sentence "
+            "variety, cohesion, register, and accuracy without changing the "
+            "writer's meaning.\n"
+            "Score 0-100 for how fluent and natural the sentence is now.\n"
             "Return exactly this JSON shape:\n"
-            '{"score": 0, "issues": [{"start": 0, "end": 0, '
+            '{"score": 0, "estimated_level": "B1", '
+            '"summary": "One concise coaching sentence.", '
+            '"strengths": ["One real strength."], '
+            '"criteria": {"grammar": 0, "vocabulary": 0, '
+            '"sentence_variety": 0, "cohesion": 0, "accuracy": 0}, '
+            '"issues": [{"start": 0, "end": 0, '
             '"message": "Brief explanation.", "issue_type": "grammar", '
-            '"suggestions": ["Correction."]}], '
-            '"recommendation": "One complete improved sentence or empty string."}\n'
-            "Rules: score is 0-100 where 100 means no issues; start and end are "
-            "zero-based character offsets into the original text; keep issue "
-            "explanations concise; suggestions should be direct replacements; "
-            "if there are no issues use score 100, an empty issues list, and an "
-            "empty recommendation."
+            '"suggestions": ["Correction."], '
+            '"improvement_move": "How to make this sound more fluent."}], '
+            '"recommendation": "One complete, more fluent rewrite or empty string.", '
+            '"upgrade_notes": ["Short English note on why the rewrite is stronger."], '
+            '"next_step": "One short practice step."}\n'
+            "Rules: start and end are zero-based character offsets into the "
+            "original text; keep explanations concise; suggestions are direct "
+            "replacements; the rewrite must stay natural and avoid inflated or "
+            "artificially academic language; if the sentence is already strong, "
+            "give high subscores, an empty issues list, and an empty recommendation."
         )
 
     def result_from_data(
@@ -432,6 +533,14 @@ class LLMWritingFeedbackProvider:
                     or raw_issue.get("type")
                     or "grammar"
                 ).strip().casefold()
+                b2_move = str(
+                    raw_issue.get("improvement_move")
+                    or raw_issue.get("improvement")
+                    or raw_issue.get("b2_move")
+                    or raw_issue.get("b2_tip")
+                    or raw_issue.get("tip")
+                    or ""
+                ).strip()
                 issues.append(
                     WritingFeedbackIssue(
                         start=start,
@@ -439,6 +548,7 @@ class LLMWritingFeedbackProvider:
                         message=message,
                         issue_type=issue_type,
                         suggestions=safe_suggestions,
+                        b2_move=b2_move,
                     )
                 )
 
@@ -448,9 +558,51 @@ class LLMWritingFeedbackProvider:
         if score is None:
             score = score_issues(request.text, issues_tuple)
 
-        recommendation = str(data.get("recommendation") or "").strip()
+        recommendation = str(
+            data.get("recommendation")
+            or data.get("b2_model_sentence")
+            or data.get("model_sentence")
+            or ""
+        ).strip()
         if not recommendation or recommendation == request.text.strip():
             recommendation = build_recommendation(request.text, issues_tuple)
+
+        raw_criteria = data.get("criteria")
+        criteria = derived_criteria(score)
+        if isinstance(raw_criteria, dict):
+            for key in COACHING_CRITERIA:
+                value = _safe_score(raw_criteria.get(key))
+                if value is not None:
+                    criteria[key] = value
+
+        estimated_level = str(
+            data.get("estimated_level") or data.get("level") or ""
+        ).strip().upper()
+        if estimated_level not in CEFR_LEVELS:
+            estimated_level = level_for_score(score)
+
+        raw_notes = (
+            data.get("upgrade_notes")
+            or data.get("rewrite_notes")
+            or data.get("notes")
+            or ()
+        )
+        if isinstance(raw_notes, str):
+            raw_notes = (raw_notes,)
+        if not isinstance(raw_notes, (list, tuple)):
+            raw_notes = ()
+        upgrade_notes = tuple(
+            str(note).strip() for note in raw_notes if str(note).strip()
+        )
+        strengths = tuple(
+            str(item).strip()
+            for item in (
+                data.get("strengths")
+                if isinstance(data.get("strengths"), (list, tuple))
+                else ()
+            )
+            if str(item).strip()
+        )
 
         return WritingFeedbackResult(
             score=score,
@@ -459,6 +611,13 @@ class LLMWritingFeedbackProvider:
             provider=self.name,
             issues=issues_tuple,
             recommendation=recommendation,
+            rewrite_notes=upgrade_notes,
+            target_level=normalize_target_level(request.target_level),
+            estimated_level=estimated_level,
+            summary=str(data.get("summary") or "").strip(),
+            strengths=strengths,
+            criteria=criteria,
+            next_step=str(data.get("next_step") or "").strip(),
         )
 
 
@@ -468,11 +627,12 @@ class GeminiWritingRewriteProvider:
     REWRITE_WITH_NOTES_MAX_OUTPUT_TOKENS = 2048
     REWRITE_WITH_NOTES_RETRY_MAX_OUTPUT_TOKENS = 4096
     DEFAULT_SYSTEM_PROMPT = (
-        "You help French learners write natural, correct French. "
-        "Return only JSON. "
-        "The recommendation must be one complete French rewrite of the user's "
-        "sentence. Preserve the original meaning, person, tense, tone, names, "
-        "and Discord-style casualness. Do not translate to English."
+        "You help language learners produce fluent, natural sentences. Return only "
+        "JSON. The recommendation must be one complete, more fluent rewrite of "
+        "the user's sentence in the requested language. Upgrade grammar, "
+        "vocabulary precision, sentence variety, and cohesion without becoming "
+        "academic or losing the original meaning, person, tense, tone, names, "
+        "links, emojis, or Discord-style casualness. Do not translate to English."
     )
     name = "gemini"
 
@@ -659,7 +819,8 @@ class GeminiWritingRewriteProvider:
         for issue in request.issues:
             suggestions = ", ".join(issue.suggestions)
             suffix = f" Suggestions: {suggestions}" if suggestions else ""
-            issue_lines.append(f"- {issue.message}{suffix}")
+            move = f" Improvement move: {issue.improvement}" if issue.improvement else ""
+            issue_lines.append(f"- {issue.message}{suffix}{move}")
 
         issues = "\n".join(issue_lines) if issue_lines else "- No structured issues."
         context = "\n".join(
@@ -670,22 +831,28 @@ class GeminiWritingRewriteProvider:
             if context
             else "Conversation context:\n- None\n\n"
         )
+        target_level = normalize_target_level(request.target_level)
         note_instruction = (
             "Also include notes: 1 to 2 brief English bullet-style explanations. "
             "Each note must be at most 12 words. "
             "Focus primarily on the corrections and the reasoning behind each "
-            "correction. Return exactly this JSON shape: "
+            "correction, naming the fluency improvement. "
+            "Return exactly this JSON shape: "
             '{"recommendation":"...","notes":["..."]}.'
             if request.include_notes
             else 'Return exactly this JSON shape: {"recommendation":"..."}.'
         )
         return (
             f"Language: {request.language}\n"
-            f"Score: {request.score}/100\n"
+            f"Target proficiency: {target_level}\n"
+            f"Current score: {request.score}/100\n"
             f"{context_block}"
             f"Original sentence:\n{request.text}\n\n"
             f"Detected issues:\n{issues}\n\n"
-            "Rewrite only the original sentence in natural, correct French. "
+            "Rewrite only the original sentence as one clear, natural sentence "
+            f"in {request.language} toward the goal: {target_level}. "
+            "Strengthen grammar, vocabulary precision, sentence variety, or "
+            "cohesion, but keep it natural and close to the writer's voice. "
             "Use the context only to preserve meaning; do not answer the conversation. "
             f"{note_instruction}"
         )
@@ -707,7 +874,12 @@ class GeminiWritingRewriteProvider:
 
         notes = ()
         if include_notes:
-            raw_notes = data.get("notes") or ()
+            raw_notes = (
+                data.get("notes")
+                or data.get("upgrade_notes")
+                or data.get("rewrite_notes")
+                or ()
+            )
             if isinstance(raw_notes, str):
                 raw_notes = (raw_notes,)
             if not isinstance(raw_notes, (list, tuple)):
@@ -818,7 +990,7 @@ class GeminiWritingRewriteProvider:
 
 
 class LLMWritingRewriteProvider(GeminiWritingRewriteProvider):
-    """Natural rewrite provider using the shared OpenAI-compatible LLM client."""
+    """Fluent sentence-suggestion provider using the shared OpenAI-compatible client."""
 
     name = "opencode"
 
@@ -965,8 +1137,42 @@ def build_recommendation(
     return recommendation
 
 
+def normalize_target_level(value) -> str:
+    raw = str(value or DEFAULT_TARGET_LEVEL).strip()
+    if not raw:
+        return DEFAULT_TARGET_LEVEL
+    upper = raw.upper()
+    if upper in CEFR_LEVELS:
+        return upper
+    return raw[:40]
+
+
+def level_for_score(score: int) -> str:
+    score = _clamp_score(score)
+    if score <= 20:
+        return "A1"
+    if score <= 40:
+        return "A2"
+    if score <= 60:
+        return "B1"
+    if score <= 80:
+        return "B2"
+    if score <= 92:
+        return "C1"
+    return "C2"
+
+
+def derived_criteria(score: int) -> Dict[str, int]:
+    score = _clamp_score(score)
+    return {key: score for key in COACHING_CRITERIA}
+
+
 def _clamp_score(value: int) -> int:
-    return max(0, min(100, int(value)))
+    try:
+        score = int(value)
+    except (TypeError, ValueError):
+        score = 0
+    return max(0, min(100, score))
 
 
 def _safe_int(value, default: int) -> int:

@@ -169,9 +169,29 @@ placeholders in the returned translation.
 The translation analysis engine should collect and persist useful flow and cost
 metrics, including translated message counts, word frequency, detected topics,
 emoji usage, redaction counts, cache hits, API calls, token usage, actual/list
-costs, latency, language directions, and providers. Persisted metrics must
-survive restarts and be viewable with charts and tables from the dashboard at
-`/dashboard/analysis`.
+costs, latency, language directions, and providers. Actual API requests must be
+recorded separately from message events so batched requests produce exact
+integer call counts while still supporting per-model and per-direction cost
+breakdowns. Persisted metrics must survive restarts and be viewable with charts
+and tables from the dashboard at `/dashboard/analysis`.
+
+The dashboard must provide a basic text-only mirror for language practice in a
+Discord-style chat layout. Authorized users can compose a sentence, mirror it
+through the same translation pipeline, review the recent paired-channel
+transcript, and trigger per-message feedback, sentence suggestion, and
+translation actions on demand. Sending a message and receiving new mirrored
+messages must update the chat live without requiring a page refresh. Sending a
+message must not automatically score or review it; those actions consume API
+calls only when explicitly requested.
+Media, links, and URLs from Discord are surfaced as links back to the original
+Discord message instead of being rendered as rich media in the dashboard.
+
+Writing feedback and rewrites must focus on fluent, natural sentence
+production rather than a single fixed CEFR score. The coaching goal should
+default to fluency and remain configurable for learners who want a specific
+target such as B2. Feedback should include a production score, estimated level,
+strengths, skill criteria, actionable issues with improvement moves, a model
+sentence, concise improvement notes, and a next practice step.
 
 ### Logging And Debugging
 
